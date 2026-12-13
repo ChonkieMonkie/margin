@@ -1,0 +1,17 @@
+.secrets/
+*.key
+*.key.pub
+*.pem
+.env
+.env.*
+!.env.example
+.DS_Store
+
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+*.log
+*.p12
+*.pfx
+*.password

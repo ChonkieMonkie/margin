@@ -1,0 +1,24 @@
+{
+  "name": "@margin/checker",
+  "private": true,
+  "version": "0.0.0",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./cases": "./cases/index.ts",
+    "./input": "./src/input.ts"
+  },
+  "scripts": {
+    "test": "vitest run test/",
+    "typecheck": "tsc --noEmit",
+    "report": "vitest run tools/report.test.ts --silent=false"
+  },
+  "dependencies": {
+    "@cortex-js/compute-engine": "0.173.0"
+  },
+  "devDependencies": {
+    "typescript": "~6.0",
+    "vitest": "^5"
+  }
+}

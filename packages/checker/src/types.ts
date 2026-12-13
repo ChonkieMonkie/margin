@@ -1,0 +1,108 @@
+// Margin, a math notebook that checks your solutions line by line.
+// Copyright (C) 2026  ChonkieMonkie
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+/** The verdict for one line. `unknown` means the checker could not decide: it never guesses "ok". */
+export type Status = 'ok' | 'error' | 'warning' | 'unknown';
+
+/**
+ * A machine-readable reason for an issue. The UI, the error profile and the AI hints read this;
+ * `describe()` turns it into English text. All math is LaTeX.
+ */
+export type Diagnosis =
+  | { kind: 'arithmetic'; expected: string; got: string }
+  | { kind: 'integrand-changed'; expected: string; got: string }
+  | { kind: 'matrix-entry'; row: number; column: number; expected: string; got: string }
+  | { kind: 'matrix-shape'; expected: string; got: string }
+  | { kind: 'sign'; term: string; expected: string }
+  | { kind: 'dropped-term'; term: string }
+  /** A term that should not be there. */
+  | { kind: 'extra-term'; term: string }
+  | { kind: 'wrong-term'; term: string; expected: string }
+  | { kind: 'off-by-constant'; amount: string; direction: 'too-small' | 'too-large' }
+  | { kind: 'whole-sign' }
+  /** "f(x) = …" again, with another function than the earlier definition. */
+  | { kind: 'redefined'; call: string; before: string }
+  | { kind: 'wrong-factor'; factor: string }
+  | { kind: 'missing-factor'; factor: string; expected: string }
+  | { kind: 'not-equal'; expected?: string }
+  | { kind: 'antiderivative'; derivative: string; integrand: string; term?: string; expected?: string }
+  | { kind: 'limits-changed'; expected: [string, string]; got: [string, string] }
+  | { kind: 'substitution-differential'; variable: string; oldVariable: string }
+  | { kind: 'substitution-limits'; variable: string; expected: [string, string]; got: [string, string] }
+  | { kind: 'substitution-integrand'; variable: string; backSubstituted: string; expected: string }
+  | { kind: 'substitution-note-wrong'; text: string; expected: string }
+  /** suggest: a condition that would make the step true ("x \\ge 0"); given: the conditions already written, if any. */
+  | { kind: 'condition-negative'; suggest?: string; given?: string }
+  | { kind: 'missing-constant' }
+  | { kind: 'antiderivative-domain'; variable: string; useAbs: boolean }
+  | { kind: 'lost-solutions'; before: string[]; after: string[] }
+  | { kind: 'extra-solutions'; extra: string[] }
+  | { kind: 'parameter-set'; param: string; set: string }
+  | { kind: 'general-solution-wrong'; variable: string; branch: string; param: string; n: number; point: string }
+  | { kind: 'general-solution-missing'; variable: string; missing: string[] }
+  | { kind: 'not-equivalent'; variable: string; before: string[]; after: string[] }
+  | { kind: 'does-not-follow' }
+  | { kind: 'wrong-solve'; variable: string; expected?: string; got: string; detail?: Diagnosis }
+  | { kind: 'inequality-turn'; expected: string }
+  | { kind: 'inequality-changed'; point: string; holdsBefore: boolean }
+  | { kind: 'system-step'; got: string; failing?: string; solution?: string }
+  | { kind: 'unit-mismatch'; expected: string; got: string }
+  | { kind: 'unit-conversion'; expected: string }
+  | { kind: 'undecided'; reason: UndecidedReason };
+
+export type UndecidedReason =
+  | 'cannot-read'
+  | 'cannot-evaluate'
+  | 'several-unknowns'
+  | 'solver-failed'
+  | 'values-substituted'
+  | 'symbolic-sum';
+
+export interface Issue {
+  severity: 'error' | 'warning' | 'unknown';
+  /** Which `=` link of the line, counted from 0. A line that continues the previous one starts with link 0 from the previous line. */
+  link?: number;
+  diagnosis: Diagnosis;
+  message: string;
+  /** "Why?": the rule behind the error, one fixed sentence. */
+  hint?: string;
+  /** A correct version of what follows the "=" (LaTeX), when the checker can give one. */
+  correct?: string;
+  /** The correct step with the changed part wrapped in \\mnhl{…}, for showing. */
+  correctShown?: string;
+  /** The kind of step the checker recognised (by parts, a bracket removed …), with a label for the help. */
+  step?: { kind: string; label: string };
+}
+
+/** Something the checker understood and used, shown as a quiet note (for example a substitution). */
+export interface Note {
+  message: string;
+}
+
+export interface LineResult {
+  line: string;
+  status: Status;
+  issues: Issue[];
+  notes: Note[];
+  /** Time spent on this line, in milliseconds. */
+  ms: number;
+  /** The line starts something new (a system, a first inequality): it is not a step from the line before. */
+  start?: boolean;
+  /** The task: an equation to solve on a line of its own. It is not marked right or wrong. */
+  task?: boolean;
+  /** A function defined on this line ("f(x) = x e^x"), for the "Defined here" strip. */
+  defines?: string;
+}

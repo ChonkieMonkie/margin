@@ -1,0 +1,114 @@
+// Margin, a math notebook that checks your solutions line by line.
+// Copyright (C) 2026  ChonkieMonkie
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+// English text for each diagnosis. Math stays LaTeX, wrapped in $...$ for the UI to render.
+
+import type { Diagnosis } from './types';
+
+const m = (latex: string) => `$${latex}$`;
+
+export function describe(d: Diagnosis): string {
+  switch (d.kind) {
+    case 'integrand-changed':
+      return `The rest is right, but the integrand changed: it should be ${m(d.expected)}, not ${m(d.got)}.`;
+    case 'arithmetic':
+      return `Arithmetic slip: this should be ${m(d.expected)}, not ${m(d.got)}.`;
+    case 'matrix-entry':
+      return `Entry (${d.row}, ${d.column}) should be ${m(d.expected)}, not ${m(d.got)}.`;
+    case 'matrix-shape':
+      return `Wrong size: the result should be ${m(d.expected)}, not ${m(d.got)}.`;
+    case 'sign':
+      return `Sign error: the term ${m(d.term)} should be ${m(d.expected)}.`;
+    case 'dropped-term':
+      return `The term ${m(d.term)} disappeared.`;
+    case 'redefined':
+      return `${m(d.call)} is already defined as ${m(d.before)}. A new function needs a new name, such as ${m(d.call.replace(/^[a-zA-Z]/, (c) => (c === 'g' ? 'h' : 'g')))}.`;
+    case 'extra-term':
+      return `The term ${m(d.term)} should not be there.`;
+    case 'wrong-term':
+      return `The term ${m(d.term)} should be ${m(d.expected)}.`;
+    case 'off-by-constant':
+      return `Off by a constant: the line is ${m(d.amount)} too ${d.direction === 'too-small' ? 'small' : 'large'}.`;
+    case 'whole-sign':
+      return 'The whole expression has the wrong sign.';
+    case 'wrong-factor':
+      return `Wrong factor: the line should be ${m(d.factor)} times as large.`;
+    case 'missing-factor':
+      return `A factor ${m(d.factor)} is missing (correct: ${m(d.expected)}).`;
+    case 'not-equal':
+      return d.expected ? `Not equal to the line before; it should be ${m(d.expected)}.` : 'Not equal to the line before.';
+    case 'antiderivative':
+      if (d.term && d.expected === '0')
+        return `Wrong antiderivative: the term ${m(d.term)} should not be there (differentiate to check: you get ${m(d.derivative)}, not ${m(d.integrand)}).`;
+      return d.term && d.expected
+        ? `Wrong antiderivative: the term ${m(d.term)} should be ${m(d.expected)} (differentiate to check: you get ${m(d.derivative)}, not ${m(d.integrand)}).`
+        : `Wrong antiderivative: its derivative is ${m(d.derivative)}, not ${m(d.integrand)}.`;
+    case 'limits-changed':
+      return `The limits changed: they should still be ${m(d.expected[0])} and ${m(d.expected[1])}, not ${m(d.got[0])} and ${m(d.got[1])}.`;
+    case 'substitution-differential':
+      return `After the substitution the integral is in ${m(d.variable)}: write ${m(`d${d.variable}`)} instead of ${m(`d${d.oldVariable}`)}.`;
+    case 'substitution-limits':
+      return `Change the limits too: with the substitution, ${m(d.variable)} goes from ${m(d.expected[0])} to ${m(d.expected[1])}, not from ${m(d.got[0])} to ${m(d.got[1])}.`;
+    case 'substitution-integrand':
+      return `The new integrand does not match: substituted back it gives ${m(d.backSubstituted)}, but it should give ${m(d.expected)}.`;
+    case 'substitution-note-wrong':
+      return `In the substitution, ${m(d.text)} is wrong; it should be ${m(d.expected)}.`;
+    case 'condition-negative':
+      if (d.given) return `Still fails for some values with ${m(d.given)}${d.suggest ? `: try ${m(d.suggest)}` : ''}.`;
+      return `Only true for some values: it fails for negative values. Add a condition, such as ${m(d.suggest ?? 'x \\ge 0')}.`;
+    case 'missing-constant':
+      return 'The constant of integration is missing: add $+ C$.';
+    case 'antiderivative-domain':
+      return `Only valid for ${m(`${d.variable} > 0`)}: the integrand also exists for ${m(`${d.variable} < 0`)}, where this antiderivative is not defined.${d.useAbs ? ` Write ${m(`\\ln|${d.variable}|`)} to cover both.` : ''}`;
+    case 'lost-solutions':
+      return `Solutions were lost: before ${d.before.map(m).join(', ')}, now ${d.after.length ? d.after.map(m).join(', ') : 'none'}. Did you divide by something that can be 0?`;
+    case 'parameter-set':
+      return `${m(d.param)} must be an integer, ${m(`${d.param} \\in \\mathbb{Z}`)}: with ${m(`${d.param} \\in ${d.set}`)} every number would be a solution.`;
+    case 'general-solution-wrong':
+      return `${m(`${d.variable} = ${d.branch}`)} is not a solution for every ${m(d.param)}: for ${m(`${d.param} = ${d.n}`)} it gives ${m(`${d.variable} = ${d.point}`)}, which does not solve the equation. Check the period.`;
+    case 'general-solution-missing':
+      return `Some solutions are missing, such as ${d.missing.map((x) => m(`${d.variable} = ${x}`)).join(', ')}.`;
+    case 'extra-solutions':
+      return `Extra solutions appeared: ${d.extra.map(m).join(', ')}. Did you square both sides?`;
+    case 'not-equivalent':
+      return `Not equivalent: before ${m(d.variable)} = ${d.before.map(m).join(', ') || 'no solution'}, now ${m(d.variable)} = ${d.after.map(m).join(', ') || 'no solution'}.`;
+    case 'does-not-follow':
+      return 'This equation does not follow from the one before.';
+    case 'wrong-solve':
+      return d.expected
+        ? `Does not follow: expected ${m(`${d.variable} = ${d.expected}`)}.${d.detail && d.detail.kind !== 'not-equal' ? ' ' + describe(d.detail) : ''}`
+        : `Does not follow: ${m(`${d.variable} = ${d.got}`)} does not satisfy the previous equation.`;
+    case 'inequality-turn':
+      return `The sign must turn: multiplying or dividing by a negative number reverses it. It should be ${m(d.expected)}.`;
+    case 'inequality-changed':
+      return `The solutions changed: ${m(d.point)} satisfies ${d.holdsBefore ? 'the line before but not this line' : 'this line but not the line before'}.`;
+    case 'system-step':
+      return `${d.failing ? `${m(d.got)} does not satisfy ${m(d.failing)}.` : 'This does not follow from the system.'}${d.solution ? ` The solution is ${m(d.solution)}.` : ''}`;
+    case 'unit-mismatch':
+      return `The units do not agree: this should be in ${m(d.expected)}, not ${m(d.got)}.`;
+    case 'unit-conversion':
+      return `Wrong conversion: it should be ${m(d.expected)}.`;
+    case 'undecided':
+      return {
+        'cannot-read': 'Could not read this line as math. Check the brackets and the commands.',
+        'cannot-evaluate': 'Could not decide this step. Splitting it into two smaller steps often helps.',
+        'several-unknowns': 'Could not decide: this needs a solver for several unknowns. Take one step at a time (add or subtract the equations, or solve one for a variable).',
+        'solver-failed': 'Could not decide: the equation solver gave no answer. Take one step at a time.',
+        'symbolic-sum': 'Could not decide: the step uses a sum or product with a symbolic limit. Write out a few terms, or split the step.',
+        'values-substituted': 'Values were put in here. Write them as given values first (for example m = 2) to have this step checked.',
+      }[d.reason];
+  }
+}

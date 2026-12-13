@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Margin",
+  "version": "../package.json",
+  "identifier": "app.margin.desktop",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "title": "Margin", "width": 1000, "height": 760, "minWidth": 520, "minHeight": 400 }],
+    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:" }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": true,
+    "category": "Education",
+    "shortDescription": "Checks math solutions line by line",
+    "longDescription": "Margin checks a math solution line by line and shows where and why it goes wrong. It runs on your own computer.",
+    "copyright": "Copyright (C) 2026 ChonkieMonkie. GPL-3.0-or-later.",
+    "license": "GPL-3.0-or-later",
+    "licenseFile": "../LICENSE",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico", "icons/icon.png"],
+    "macOS": { "minimumSystemVersion": "11.0" },
+    "windows": { "nsis": { "installMode": "currentUser" } }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDcwODVDQTBFRUQwOTcwN0QKUldSOWNBbnREc3FGY09aSnJJYkFSWC9FSnVIbUtuRGQwalNwblB0NC84ayswRWlzRmhpSmZFdGMK",
+      "endpoints": ["https://github.com/ChonkieMonkie/margin/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

@@ -22,7 +22,7 @@ import { TrashPage } from './TrashPage';
 import { Sidebar, UNSORTED, crumbs } from './Sidebar';
 import { Dialog } from './Dialog';
 import { Icon, Logo } from './Marks';
-import { loadSettings, loadView, saveSettings, saveView, type Settings, type View } from './draft';
+import { hasSavedView, loadSettings, loadView, saveSettings, saveView, type Settings, type View } from './draft';
 import { store, useLibrary } from './library/store';
 import { backend, inApp } from './library/backend';
 import { warmUp } from './checkClient';
@@ -64,6 +64,8 @@ export function App() {
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
   const [view, setView] = useState<View>(() => loadView());
+  /** Folders keep the open or closed state they had last time; only the very first start opens them. */
+  const [restored] = useState(() => hasSavedView());
   const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW).matches);
   const [overlay, setOverlay] = useState(false);
   const [fresh, setFresh] = useState<string | null>(null);
@@ -109,11 +111,15 @@ export function App() {
   }, [state.ready, lib, view]);
   const exercise = current ? lib.exercises.get(current) : undefined;
 
-  // The folders above the open exercise are shown open.
+  // The folders above the open exercise are shown open when you move to another exercise.
+  // Not at start: the exercise restored from last time keeps the folders as you left them,
+  // so a folder you closed stays closed after a restart.
   const openedFor = useRef<string | null>(null);
   useEffect(() => {
     if (!current || openedFor.current === current) return;
+    const first = openedFor.current === null;
     openedFor.current = current;
+    if (first && restored) return;
     const want = [UNSORTED];
     let f = lib.exercises.get(current)?.folder ?? null;
     if (f !== null) want.length = 0;
@@ -122,7 +128,7 @@ export function App() {
       f = lib.folders.get(f)?.parent ?? null;
     }
     setView((v) => (want.every((w) => v.open.includes(w)) ? v : { ...v, open: [...new Set([...v.open, ...want])] }));
-  }, [current, lib]);
+  }, [current, lib, restored]);
 
   const setOpen = useCallback((id: string, open: boolean) => {
     setView((v) => ({ ...v, open: open ? [...new Set([...v.open, id])] : v.open.filter((x) => x !== id) }));
@@ -373,6 +379,7 @@ export function App() {
               practice={settings.practice}
               setPractice={(practice) => update({ practice })}
               ai={settings.ai}
+              onAiConsent={(p) => update({ ai: { ...settings.ai, consented: [...new Set([...settings.ai.consented, p])] } })}
               initial={{ title: snap.title, lines: [...snap.lines] }}
               titlePlaceholder={titleOf({ title: '', createdAt: exercise.createdAt })}
               checkOnOpen={exercise.status !== ''}

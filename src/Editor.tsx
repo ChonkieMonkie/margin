@@ -25,7 +25,8 @@ import { applyCompletion, braceEdit, latexCompletions, nextSlot, splitPasted, ty
 import type { Issue, LineResult } from '@margin/checker';
 import { checkLines } from './checkClient';
 import { MathField } from './MathField';
-import { explain, type AiSettings } from './ai';
+import { authorOf, company, explain, isCloud, type AiSettings, type CloudId } from './ai';
+import { Dialog } from './Dialog';
 import { MathText } from './Math';
 import { keys } from './platform';
 import { Bulb, Cap, Icon, Mark } from './Marks';
@@ -67,8 +68,10 @@ interface EditorProps {
   /** Practice mode: only the mark first, help step by step. */
   practice: boolean;
   setPractice: (on: boolean) => void;
-  /** Local AI explanations (Settings). */
+  /** AI explanations (Settings). */
   ai: AiSettings;
+  /** "Don't ask again" in the dialog before the first send to a cloud provider. */
+  onAiConsent: (provider: CloudId) => void;
   /** The exercise as it was when it was opened. The editor is remounted for another exercise. */
   initial: { title: string; lines: string[] };
   /** Put the caret in the title (a new exercise), with the name selected so typing replaces it. */
@@ -84,7 +87,7 @@ interface EditorProps {
   onUnflag?: () => void;
 }
 
-export function Editor({ toolbar, autoCheck, practice, setPractice, ai, initial, focusTitle, titlePlaceholder, checkOnOpen, onChange, onChecked, flagged, onUnflag }: EditorProps) {
+export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiConsent, initial, focusTitle, titlePlaceholder, checkOnOpen, onChange, onChecked, flagged, onUnflag }: EditorProps) {
   const [title, setTitle] = useState(initial.title);
   const [lines, setLines] = useState<Line[]>(() => openLines(initial.lines).map((l) => newLine(l)));
   const [focusedId, setFocusedId] = useState<number>(() => lines[0].id);
@@ -388,6 +391,13 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, initial,
   // line numbers count the written lines, not the part headings
   const nums: number[] = [];
   lines.reduce((n, l) => (nums.push(isHead(l) ? n : n + 1), isHead(l) ? n : n + 1), 0);
+  /** What an explanation of line i may send: the lines of its part up to it (user, 2026-12-13). */
+  const contextOf = (i: number): AiContext => {
+    let start = i;
+    while (start > 0 && !isHead(lines[start - 1])) start--;
+    const picked = lines.slice(start, i + 1).flatMap((l, k) => (isHead(l) || !l.latex.trim() ? [] : [{ latex: l.latex, n: nums[start + k] }]));
+    return { lines: picked.map((p) => p.latex), numbers: picked.map((p) => String(p.n)) };
+  };
   // functions defined in the exercise, with their lines: the "Defined here" strip
   const defined = checked
     ? lines.flatMap((l, i) => {
@@ -644,8 +654,9 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, initial,
                     key={checked?.run}
                     result={res}
                     latex={line.latex}
-                    before={i > 0 ? lines[i - 1].latex : null}
+                    context={contextOf(i)}
                     ai={ai}
+                    onAiConsent={onAiConsent}
                     practice={practice}
                     onReplace={(latex) => setLatex(i, latex)}
                   />
@@ -691,7 +702,13 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, initial,
   );
 }
 
-function LineMessages({ result, latex, before, ai, practice, onReplace }: { result: LineResult; latex: string; before: string | null; ai: AiSettings; practice: boolean; onReplace: (latex: string) => void }) {
+/** The lines an explanation sends, with their numbers as shown. */
+interface AiContext {
+  lines: string[];
+  numbers: string[];
+}
+
+function LineMessages({ result, latex, context, ai, onAiConsent, practice, onReplace }: { result: LineResult; latex: string; context: AiContext; ai: AiSettings; onAiConsent: (p: CloudId) => void; practice: boolean; onReplace: (latex: string) => void }) {
   const many = equalsCount(latex) >= 2;
   // "Use it" replaces the line only when it is a single "= …" step.
   const single = /^\s*=/.test(latex) && equalsCount(latex) === 1;
@@ -702,7 +719,7 @@ function LineMessages({ result, latex, before, ai, practice, onReplace }: { resu
           key={k}
           issue={issue}
           practice={practice}
-          explainer={ai.enabled && issue.severity !== 'unknown' ? () => explain(ai, issue, latex, before) : undefined}
+          explainer={ai.provider !== 'off' && issue.severity !== 'unknown' ? { ai, context, onConsent: onAiConsent, run: (onText) => explain(ai, issue, context.lines, (k) => context.numbers[k], onText) } : undefined}
           where={many && issue.link !== undefined ? `At the ${ordinal(issue.link + 1)} “=”: ` : ''}
           use={single && issue.correct ? () => onReplace(`= ${issue.correct}`) : undefined}
           addCondition={issue.diagnosis.kind === 'condition-negative' && issue.diagnosis.suggest ? () => onReplace(`${latex.trimEnd()}, \\quad ${issue.diagnosis.kind === 'condition-negative' ? issue.diagnosis.suggest : ''}`) : undefined}
@@ -725,8 +742,16 @@ interface IssueBoxProps {
   use?: () => void;
   /** Write the suggested condition at the end of the line. */
   addCondition?: () => void;
-  /** Ask the local model to explain this issue (when explanations are on). */
-  explainer?: () => Promise<string>;
+  /** Ask the AI provider to explain this issue (when explanations are on). */
+  explainer?: Explainer;
+}
+
+interface Explainer {
+  ai: AiSettings;
+  context: AiContext;
+  onConsent: (p: CloudId) => void;
+  /** Streams the text so far to `onText`; resolves with the whole explanation. */
+  run: (onText: (soFar: string) => void) => Promise<string>;
 }
 
 /** Practice mode, first level: where the line is wrong, without saying what it should be. */
@@ -760,36 +785,77 @@ function whereText(issue: Issue): string {
 function IssueBox({ issue, where, practice, use, addCondition, explainer }: IssueBoxProps) {
   const [why, setWhy] = useState(false);
   const [level, setLevel] = useState(0);
-  // the local model's explanation: not asked, asking, the text, or why there is none
+  // the AI explanation: not asked, asking (with the text so far), the text, or why there is none
   const [ai, setAi] = useState<{ state: 'idle' | 'busy' | 'done' | 'failed'; text: string }>({ state: 'idle', text: '' });
-  const askAi = () => {
-    if (!explainer || ai.state === 'busy') return;
+  const [consent, setConsent] = useState<{ remember: boolean } | null>(null);
+  const author = explainer ? authorOf(explainer.ai) : '';
+  const send = () => {
+    if (!explainer) return;
     setAi({ state: 'busy', text: '' });
-    explainer().then(
+    explainer.run((soFar) => setAi({ state: 'busy', text: soFar })).then(
       (text) => setAi({ state: 'done', text }),
       (e: unknown) => setAi({ state: 'failed', text: e instanceof Error ? e.message : String(e) }),
     );
   };
+  const askAi = () => {
+    if (!explainer || ai.state === 'busy') return;
+    const p = explainer.ai.provider;
+    if (isCloud(p) && !explainer.ai.consented.includes(p)) setConsent({ remember: true });
+    else send();
+  };
+  const consentDialog =
+    consent && explainer && isCloud(explainer.ai.provider)
+      ? (() => {
+          const p = explainer.ai.provider;
+          const nums = explainer.context.numbers;
+          const range = nums.length > 1 ? `lines ${nums[0]}–${nums[nums.length - 1]}` : `line ${nums[0] ?? ''}`;
+          return (
+            <Dialog
+              title={`Send this step to ${company(p)}?`}
+              onCancel={() => setConsent(null)}
+              buttons={[
+                { label: 'Cancel', onClick: () => setConsent(null) },
+                {
+                  label: 'Send',
+                  kind: 'primary',
+                  onClick: () => {
+                    if (consent.remember) explainer.onConsent(p);
+                    setConsent(null);
+                    send();
+                  },
+                },
+              ]}
+            >
+              <p>
+                To explain line {nums[nums.length - 1]}, Margin sends <b>{range} of this exercise</b>, the checker’s note and the correct step to {author}.
+                Nothing else: not the title, other exercises or anything about you. {company(p)} bills your account for the call.
+              </p>
+              <label className="dialog-check">
+                <input type="checkbox" checked={consent.remember} onChange={(e) => setConsent({ remember: e.target.checked })} />
+                Don’t ask again for {author}
+              </label>
+            </Dialog>
+          );
+        })()
+      : null;
   const aiPart = explainer ? (
     <div className="ai-part">
-      {ai.state === 'done' && (
-        <div className="ai-box">
-          <span className="ai-tag">AI</span>
+      {(ai.state === 'done' || (ai.state === 'busy' && ai.text)) && (
+        <div className="ai-box" aria-live="polite">
+          <span className="ai-tag">AI · {author}</span>
           <span>
             <MathText text={ai.text} />
+            {ai.state === 'busy' && <span className="ai-caret" aria-hidden="true" />}
           </span>
         </div>
       )}
-      {ai.state === 'failed' && (
-        <div className="ai-failed">
-          {ai.text} Start LM Studio or Ollama, or turn explanations off in Settings.
-        </div>
-      )}
-      {ai.state !== 'done' && (
+      {ai.state === 'failed' && <div className="ai-failed">{ai.text}</div>}
+      {ai.state !== 'done' && !(ai.state === 'busy' && ai.text) && (
         <button className="help explain" onClick={askAi} disabled={ai.state === 'busy'}>
           {ai.state === 'busy' ? 'Explaining…' : ai.state === 'failed' ? 'Try again' : 'Explain more'}
         </button>
       )}
+      {consentDialog}
     </div>
   ) : null;
   const correct = issue.correct ? (

@@ -14,14 +14,108 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// Requests to a local AI server (LM Studio, Ollama), for the optional explanations. Only
-// addresses on this computer are allowed, so nothing leaves it. A small HTTP/1.1 client over a
-// plain TCP connection: the webview cannot call the server itself (content security policy, and
-// local servers usually send no CORS headers).
+// Requests to the AI provider the user picked, for the optional explanations. The checker decides
+// what is right; a model only explains. Every request is built here, so the webview never sees an
+// API key and can only reach these places:
+// - Claude: https://api.anthropic.com, with the user's key from the system keychain;
+// - ChatGPT: https://api.openai.com, with the user's key from the system keychain;
+// - a local server (LM Studio, Ollama) or the built-in llama.cpp: http on localhost only.
+// Redirects are never followed, so a request cannot be sent on to another host.
 
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
+
+const ANTHROPIC: &str = "https://api.anthropic.com";
+const OPENAI: &str = "https://api.openai.com";
+const KEYCHAIN_SERVICE: &str = "app.margin.desktop";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Provider {
+    Claude,
+    OpenAi,
+    Local,
+    Builtin,
+}
+
+impl Provider {
+    pub fn parse(name: &str) -> Result<Provider, String> {
+        match name {
+            "claude" => Ok(Provider::Claude),
+            "openai" => Ok(Provider::OpenAi),
+            "local" => Ok(Provider::Local),
+            "builtin" => Ok(Provider::Builtin),
+            _ => Err(format!("Unknown AI provider “{name}”.")),
+        }
+    }
+    fn who(self) -> &'static str {
+        match self {
+            Provider::Claude => "Anthropic",
+            Provider::OpenAi => "OpenAI",
+            Provider::Local => "The local model",
+            Provider::Builtin => "The built-in model",
+        }
+    }
+    fn cloud(self) -> bool {
+        matches!(self, Provider::Claude | Provider::OpenAi)
+    }
+}
+
+// ---------- keys, in the system keychain ----------
+
+fn entry(p: Provider) -> Result<keyring::Entry, String> {
+    let user = match p {
+        Provider::Claude => "anthropic-api-key",
+        Provider::OpenAi => "openai-api-key",
+        _ => return Err("This provider has no key.".into()),
+    };
+    keyring::Entry::new(KEYCHAIN_SERVICE, user).map_err(keychain_error)
+}
+
+fn keychain_error(e: keyring::Error) -> String {
+    format!("The system keychain could not be used: {e}")
+}
+
+pub fn key_get(p: Provider) -> Result<Option<String>, String> {
+    match entry(p)?.get_password() {
+        Ok(k) => Ok(Some(k)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(e) => Err(keychain_error(e)),
+    }
+}
+
+pub fn key_set(p: Provider, key: &str) -> Result<(), String> {
+    entry(p)?.set_password(key).map_err(keychain_error)
+}
+
+pub fn key_delete(p: Provider) -> Result<(), String> {
+    match entry(p)?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(keychain_error(e)),
+    }
+}
+
+/// The last four characters of a saved key, the only part ever shown again.
+pub fn key_hint(p: Provider) -> Result<Option<String>, String> {
+    Ok(key_get(p)?.map(|k| last_four(&k)))
+}
+
+pub fn last_four(key: &str) -> String {
+    let chars: Vec<char> = key.trim().chars().collect();
+    chars[chars.len().saturating_sub(4)..].iter().collect()
+}
+
+/// A pasted key, trimmed; rejects what cannot be a key before any request is made.
+pub fn clean_key(key: &str) -> Result<String, String> {
+    let k = key.trim();
+    if k.len() < 20 || k.len() > 400 || k.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("That does not look like an API key.".into());
+    }
+    Ok(k.to_string())
+}
+
+// ---------- addresses ----------
 
 /// Host, port and path of a local http:// address, or an error for anything else.
 pub fn local_target(url: &str) -> Result<(String, u16, String), String> {
@@ -47,85 +141,359 @@ pub fn local_target(url: &str) -> Result<(String, u16, String), String> {
     Ok((host, port, path))
 }
 
-/// The body of a chunked HTTP response.
-pub fn dechunk(body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < body.len() {
-        let Some(nl) = body[i..].windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_text = String::from_utf8_lossy(&body[i..i + nl]);
-        let size = usize::from_str_radix(size_text.split(';').next().unwrap_or("").trim(), 16)
-            .unwrap_or(0);
-        i += nl + 2;
-        if size == 0 || i + size > body.len() {
-            break;
+fn client(p: Provider, timeout_secs: u64) -> Result<reqwest::blocking::Client, String> {
+    let mut b = reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(if p.cloud() { 15 } else { 3 }))
+        .timeout(Duration::from_secs(timeout_secs))
+        .user_agent(concat!("Margin/", env!("CARGO_PKG_VERSION")));
+    if !p.cloud() {
+        b = b.no_proxy();
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+fn base(p: Provider, endpoint: &str) -> Result<String, String> {
+    match p {
+        Provider::Claude => Ok(ANTHROPIC.into()),
+        Provider::OpenAi => Ok(OPENAI.into()),
+        Provider::Local | Provider::Builtin => {
+            let b = endpoint.trim().trim_end_matches('/').to_string();
+            local_target(&b)?;
+            Ok(b)
         }
-        out.extend_from_slice(&body[i..i + size]);
-        i += size + 2;
     }
-    out
 }
 
-fn addresses(host: &str, port: u16) -> Vec<SocketAddr> {
-    let name = if host == "[::1]" { "::1" } else { host };
-    (name, port)
-        .to_socket_addrs()
-        .map(|a| a.filter(|s| s.ip().is_loopback()).collect())
-        .unwrap_or_default()
+fn with_auth(
+    p: Provider,
+    req: reqwest::blocking::RequestBuilder,
+    key: Option<&str>,
+) -> Result<reqwest::blocking::RequestBuilder, String> {
+    let missing = || format!("Add your {} API key in Settings.", p.who());
+    Ok(match p {
+        Provider::Claude => req
+            .header("x-api-key", key.ok_or_else(missing)?)
+            .header("anthropic-version", "2026-10-21"),
+        Provider::OpenAi => req.bearer_auth(key.ok_or_else(missing)?),
+        _ => req,
+    })
 }
 
-/// One request; returns the response body. Errors carry a short English message.
-pub fn request(
-    method: &str,
-    url: &str,
-    body: Option<&str>,
-    timeout_secs: u64,
+fn stored_key(p: Provider) -> Result<Option<String>, String> {
+    if p.cloud() {
+        key_get(p)
+    } else {
+        Ok(None)
+    }
+}
+
+// ---------- errors in plain words ----------
+
+fn network_error(p: Provider, endpoint: &str, e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        return format!("{} took too long to answer. Try again.", p.who());
+    }
+    match p {
+        Provider::Claude | Provider::OpenAi => format!(
+            "No internet connection, or {} could not be reached. Try again, or use the built-in model.",
+            p.who()
+        ),
+        Provider::Local => format!(
+            "No local model answered at {endpoint}. Start LM Studio or Ollama, or pick another provider in Settings."
+        ),
+        Provider::Builtin => "The built-in model stopped answering. Try again.".into(),
+    }
+}
+
+/// A short English message for an error answer from a provider.
+pub fn api_error(p: Provider, status: u16, body: &str, model: &str) -> String {
+    let who = p.who();
+    let low = body.to_lowercase();
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/error/message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    if p.cloud() && (status == 401 || status == 403) {
+        return format!("{who} did not accept the key. Check it in Settings.");
+    }
+    if status == 402 || low.contains("credit balance") || low.contains("insufficient_quota") {
+        return format!("Your {who} account is out of credit.");
+    }
+    if status == 429 {
+        return format!("{who} says there are too many requests right now. Try again in a minute.");
+    }
+    if status == 404 || low.contains("model_not_found") || low.contains("not_found_error") {
+        return format!("{who} does not offer the model “{model}”. Pick another one in Settings.");
+    }
+    if status >= 500 {
+        return format!("{who} is busy or having trouble right now. Try again soon.");
+    }
+    let mut d: String = detail.chars().take(200).collect();
+    if !d.is_empty() {
+        d = format!(": {d}");
+    }
+    format!("{who} answered with an error ({status}){d}")
+}
+
+fn check(
+    p: Provider,
+    resp: reqwest::blocking::Response,
+    model: &str,
+) -> Result<reqwest::blocking::Response, String> {
+    let status = resp.status().as_u16();
+    if (200..300).contains(&status) {
+        return Ok(resp);
+    }
+    let mut body = String::new();
+    resp.take(64 * 1024).read_to_string(&mut body).ok();
+    Err(api_error(p, status, &body, model))
+}
+
+// ---------- models ----------
+
+/// The models a provider offers. `key` overrides the stored key (checking a key before saving it).
+pub fn list_models(p: Provider, endpoint: &str, key: Option<&str>) -> Result<Vec<String>, String> {
+    let stored = if key.is_none() { stored_key(p)? } else { None };
+    let key = key.or(stored.as_deref());
+    let base = base(p, endpoint)?;
+    let url = match p {
+        Provider::Claude => format!("{base}/v1/models?limit=1000"),
+        Provider::OpenAi => format!("{base}/v1/models"),
+        _ => format!("{base}/models"),
+    };
+    let req = with_auth(p, client(p, 20)?.get(&url), key)?;
+    let resp = req.send().map_err(|e| network_error(p, endpoint, &e))?;
+    let text = check(p, resp, "")?.text().map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|_| format!("{} sent a list of models that could not be read.", p.who()))?;
+    Ok(v["data"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| m["id"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+// ---------- one explanation, streamed ----------
+
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Ask {
+    pub provider: String,
+    /// The model id; for the built-in provider "small", "large" or a .gguf path.
+    pub model: String,
+    /// Local server base address (ignored for the cloud providers).
+    #[serde(default)]
+    pub endpoint: String,
+    pub system: String,
+    pub user: String,
+    pub max_tokens: u32,
+}
+
+/// The version of a Claude model id: "claude-haiku-5-5" is (5, 5), "claude-sonnet-4-20250514" (4, 0).
+pub fn claude_version(model: &str) -> Option<(u32, u32)> {
+    let mut nums = model.split('-').filter_map(|t| t.parse::<u32>().ok());
+    let major = nums.next()?;
+    let minor = nums.next().filter(|m| *m < 100).unwrap_or(0);
+    Some((major, minor))
+}
+
+/// Claude models that take `output_config.effort`: Claude 4.6 and later, and Opus 4.5.
+fn claude_takes_effort(model: &str) -> bool {
+    match claude_version(model) {
+        Some(v) => v >= (4, 6) || (v == (4, 5) && model.contains("opus")),
+        None => true,
+    }
+}
+
+/// The two Claude models that take the server-side refusal fallback.
+fn claude_takes_fallbacks(model: &str) -> bool {
+    matches!(model, "claude-opus-5-5" | "claude-sonnet-5-5")
+}
+
+/// OpenAI reasoning models (gpt-5 family, o-series): `max_completion_tokens` and `reasoning_effort`.
+fn openai_reasons(model: &str) -> bool {
+    model.starts_with("gpt-5")
+        || model.starts_with("gpt-6")
+        || (model.starts_with('o') && model.chars().nth(1).is_some_and(|c| c.is_ascii_digit()))
+}
+
+pub fn request_body(p: Provider, a: &Ask) -> Value {
+    match p {
+        Provider::Claude => {
+            let mut b = json!({
+                "model": a.model,
+                "max_tokens": a.max_tokens,
+                "stream": true,
+                "system": a.system,
+                "messages": [{ "role": "user", "content": a.user }],
+            });
+            if claude_takes_effort(&a.model) {
+                // one short explanation: little thinking is needed, and it keeps the answer quick
+                b["output_config"] = json!({ "effort": "low" });
+            }
+            if claude_takes_fallbacks(&a.model) {
+                b["fallbacks"] = json!("default");
+            }
+            b
+        }
+        Provider::OpenAi => {
+            let mut b = json!({
+                "model": a.model,
+                "stream": true,
+                "messages": [
+                    { "role": "system", "content": a.system },
+                    { "role": "user", "content": a.user },
+                ],
+            });
+            if openai_reasons(&a.model) {
+                b["max_completion_tokens"] = json!(a.max_tokens);
+                b["reasoning_effort"] = json!("low");
+            } else {
+                b["max_tokens"] = json!(a.max_tokens);
+            }
+            b
+        }
+        Provider::Local | Provider::Builtin => {
+            let mut b = json!({
+                "stream": true,
+                "temperature": 0.3,
+                "max_tokens": a.max_tokens,
+                "messages": [
+                    { "role": "system", "content": a.system },
+                    { "role": "user", "content": a.user },
+                ],
+            });
+            if p == Provider::Local {
+                if !a.model.is_empty() {
+                    b["model"] = json!(a.model);
+                }
+                // Qwen in LM Studio always thinks first, which is too slow here: an empty
+                // thought skips it (the built-in server is started with reasoning off instead)
+                b["messages"]
+                    .as_array_mut()
+                    .expect("messages")
+                    .push(json!({ "role": "assistant", "content": "<think>\n\n</think>\n\n" }));
+            }
+            b
+        }
+    }
+}
+
+/// What one server-sent event adds: text, a stop reason, or an error.
+#[derive(Debug, PartialEq)]
+pub enum Piece {
+    Text(String),
+    Stop(String),
+    Error(String),
+    Nothing,
+}
+
+/// Reads one `data:` payload of a stream.
+pub fn read_event(p: Provider, data: &str) -> Piece {
+    if data == "[DONE]" {
+        return Piece::Nothing;
+    }
+    let Ok(v) = serde_json::from_str::<Value>(data) else {
+        return Piece::Nothing;
+    };
+    if let Some(m) = v.pointer("/error/message").and_then(|m| m.as_str()) {
+        return Piece::Error(m.to_string());
+    }
+    match p {
+        Provider::Claude => match v["type"].as_str() {
+            Some("content_block_delta") if v["delta"]["type"] == "text_delta" => {
+                Piece::Text(v["delta"]["text"].as_str().unwrap_or("").to_string())
+            }
+            Some("message_delta") => match v["delta"]["stop_reason"].as_str() {
+                Some(r) => Piece::Stop(r.to_string()),
+                None => Piece::Nothing,
+            },
+            _ => Piece::Nothing,
+        },
+        _ => {
+            let c = &v["choices"][0];
+            if let Some(t) = c["delta"]["content"].as_str() {
+                if !t.is_empty() {
+                    return Piece::Text(t.to_string());
+                }
+            }
+            match c["finish_reason"].as_str() {
+                Some(r) => Piece::Stop(r.to_string()),
+                None => Piece::Nothing,
+            }
+        }
+    }
+}
+
+/// One explanation. `base_override` is the built-in server's address. Each piece of text is
+/// passed to `on_text` as it arrives; the whole text is returned.
+pub fn ask(
+    a: &Ask,
+    base_override: Option<&str>,
+    mut on_text: impl FnMut(&str),
 ) -> Result<String, String> {
-    let (host, port, path) = local_target(url)?;
-    let addrs = addresses(&host, port);
-    let mut stream = addrs
-        .iter()
-        .find_map(|a| TcpStream::connect_timeout(a, Duration::from_secs(2)).ok())
-        .ok_or_else(|| format!("No local model answered at {url}."))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(timeout_secs)))
-        .ok();
-    let data = body.unwrap_or("");
-    let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nAccept: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        data.len()
-    );
-    stream
-        .write_all(head.as_bytes())
-        .map_err(|e| e.to_string())?;
-    stream
-        .write_all(data.as_bytes())
-        .map_err(|e| e.to_string())?;
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|_| "The local model took too long to answer.".to_string())?;
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("The local model sent an answer that could not be read.")?;
-    let headers = String::from_utf8_lossy(&raw[..split]).to_lowercase();
-    let mut content = raw[split + 4..].to_vec();
-    if headers.contains("transfer-encoding: chunked") {
-        content = dechunk(&content);
+    let p = Provider::parse(&a.provider)?;
+    let endpoint = base_override.unwrap_or(&a.endpoint);
+    let base = base(p, endpoint)?;
+    let url = match p {
+        Provider::Claude => format!("{base}/v1/messages"),
+        Provider::OpenAi => format!("{base}/v1/chat/completions"),
+        _ => format!("{base}/chat/completions"),
+    };
+    let key = stored_key(p)?;
+    let mut req = with_auth(p, client(p, 180)?.post(&url), key.as_deref())?
+        .header("content-type", "application/json")
+        .header("accept", "text/event-stream");
+    if p == Provider::Claude && claude_takes_fallbacks(&a.model) {
+        req = req.header("anthropic-beta", "server-side-fallback-2026-07-01");
     }
-    let text = String::from_utf8_lossy(&content).to_string();
-    let status: u16 = headers
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    if !(200..300).contains(&status) {
-        return Err(format!(
-            "The local model answered with an error ({status})."
-        ));
+    let resp = req
+        .body(request_body(p, a).to_string())
+        .send()
+        .map_err(|e| network_error(p, endpoint, &e))?;
+    let resp = check(p, resp, &a.model)?;
+    let mut text = String::new();
+    let mut stop = String::new();
+    for line in BufReader::new(resp).lines() {
+        let line = line.map_err(|_| {
+            format!(
+                "{} stopped in the middle of the answer. Try again.",
+                p.who()
+            )
+        })?;
+        let Some(data) = line.strip_prefix("data:") else {
+            continue;
+        };
+        match read_event(p, data.trim()) {
+            Piece::Text(t) => {
+                text.push_str(&t);
+                on_text(&t);
+            }
+            Piece::Stop(r) => stop = r,
+            Piece::Error(m) => {
+                return Err(api_error(
+                    p,
+                    500,
+                    &json!({ "error": { "message": m } }).to_string(),
+                    &a.model,
+                ))
+            }
+            Piece::Nothing => {}
+        }
+    }
+    if stop == "refusal" {
+        return Err(format!("{} declined to explain this step.", p.who()));
+    }
+    if text.trim().is_empty() {
+        return Err(format!("{} gave no answer. Try again.", p.who()));
     }
     Ok(text)
 }
@@ -148,28 +516,152 @@ mod tests {
         assert!(local_target("http://192.168.1.5:1234/v1").is_err());
     }
 
+    #[test]
+    fn cloud_providers_only_reach_their_own_host() {
+        assert_eq!(
+            base(Provider::Claude, "http://evil.example").unwrap(),
+            ANTHROPIC
+        );
+        assert_eq!(
+            base(Provider::OpenAi, "http://localhost:1").unwrap(),
+            OPENAI
+        );
+        assert!(base(Provider::Local, "https://api.example.com/v1").is_err());
+        assert!(base(Provider::Builtin, "http://10.0.0.2:9931").is_err());
+    }
+
+    #[test]
+    fn shows_only_the_last_four_characters() {
+        assert_eq!(last_four("test-key-abcdefgh3fA9"), "3fA9");
+        assert_eq!(last_four("ab"), "ab");
+        assert!(clean_key("  test-key-abcdefghijklmnop  ").is_ok());
+        assert!(clean_key("short").is_err());
+        assert!(clean_key("test-key abcdefghijklmnop").is_err());
+    }
+
+    fn ask(provider: &str, model: &str) -> Ask {
+        Ask {
+            provider: provider.into(),
+            model: model.into(),
+            endpoint: String::new(),
+            system: "S".into(),
+            user: "U".into(),
+            max_tokens: 400,
+        }
+    }
+
+    #[test]
+    fn builds_a_claude_request() {
+        let b = request_body(Provider::Claude, &ask("claude", "claude-haiku-5-5"));
+        assert_eq!(b["system"], "S");
+        assert_eq!(b["messages"][0]["content"], "U");
+        assert_eq!(b["output_config"]["effort"], "low");
+        assert!(b.get("temperature").is_none());
+        assert!(b.get("fallbacks").is_none());
+        let s = request_body(Provider::Claude, &ask("claude", "claude-sonnet-5-5"));
+        assert_eq!(s["fallbacks"], "default");
+        let old = request_body(Provider::Claude, &ask("claude", "claude-haiku-4-5"));
+        assert!(old.get("output_config").is_none());
+        assert_eq!(claude_version("claude-sonnet-4-20250514"), Some((4, 0)));
+        assert_eq!(claude_version("claude-3-5-haiku-20241022"), Some((3, 5)));
+        assert!(claude_takes_effort("claude-opus-4-6"));
+        assert!(!claude_takes_effort("claude-3-7-sonnet-latest"));
+    }
+
+    #[test]
+    fn builds_an_openai_request() {
+        let b = request_body(Provider::OpenAi, &ask("openai", "gpt-5.4-mini"));
+        assert_eq!(b["max_completion_tokens"], 400);
+        assert_eq!(b["reasoning_effort"], "low");
+        assert_eq!(b["messages"][0]["role"], "system");
+        let old = request_body(Provider::OpenAi, &ask("openai", "gpt-4.1-mini"));
+        assert_eq!(old["max_tokens"], 400);
+        assert!(old.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn reads_stream_events() {
+        let c = Provider::Claude;
+        assert_eq!(
+            read_event(
+                c,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi"}}"#
+            ),
+            Piece::Text("Hi".into())
+        );
+        assert_eq!(
+            read_event(
+                c,
+                r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":""}}"#
+            ),
+            Piece::Nothing
+        );
+        assert_eq!(
+            read_event(
+                c,
+                r#"{"type":"message_delta","delta":{"stop_reason":"refusal"}}"#
+            ),
+            Piece::Stop("refusal".into())
+        );
+        assert_eq!(
+            read_event(
+                c,
+                r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
+            ),
+            Piece::Error("Overloaded".into())
+        );
+        let o = Provider::OpenAi;
+        assert_eq!(
+            read_event(o, r#"{"choices":[{"delta":{"content":"x"}}]}"#),
+            Piece::Text("x".into())
+        );
+        assert_eq!(
+            read_event(o, r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#),
+            Piece::Stop("stop".into())
+        );
+        assert_eq!(read_event(o, "[DONE]"), Piece::Nothing);
+    }
+
+    #[test]
+    fn explains_errors_plainly() {
+        assert_eq!(
+            api_error(Provider::Claude, 401, "", "m"),
+            "Anthropic did not accept the key. Check it in Settings."
+        );
+        assert_eq!(
+            api_error(
+                Provider::Claude,
+                400,
+                r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}"#,
+                "m"
+            ),
+            "Your Anthropic account is out of credit."
+        );
+        assert_eq!(
+            api_error(
+                Provider::OpenAi,
+                429,
+                r#"{"error":{"code":"insufficient_quota"}}"#,
+                "m"
+            ),
+            "Your OpenAI account is out of credit."
+        );
+        assert!(api_error(Provider::OpenAi, 404, "", "gpt-x").contains("gpt-x"));
+        assert!(api_error(Provider::Claude, 529, "", "m").contains("busy"));
+    }
+
     /// Needs LM Studio running on port 1234: `cargo test -- --ignored`.
     #[test]
     #[ignore]
     fn talks_to_a_running_local_server() {
-        let models = request("GET", "http://localhost:1234/v1/models", None, 10).unwrap();
-        assert!(models.contains("\"data\""));
-        let body = r#"{"max_tokens":5,"messages":[{"role":"user","content":"Answer with the word OK."},{"role":"assistant","content":"<think>\n\n</think>\n\n"}]}"#;
-        let answer = request(
-            "POST",
-            "http://localhost:1234/v1/chat/completions",
-            Some(body),
-            60,
-        )
-        .unwrap();
-        assert!(answer.contains("choices"));
-    }
-
-    #[test]
-    fn reads_a_chunked_body() {
-        assert_eq!(
-            dechunk(b"4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n"),
-            b"Wikipedia"
-        );
+        let models = list_models(Provider::Local, "http://localhost:1234/v1", None).unwrap();
+        assert!(!models.is_empty());
+        let mut a = ask("local", "");
+        a.endpoint = "http://localhost:1234/v1".into();
+        a.user = "Answer with the word OK.".into();
+        a.max_tokens = 5;
+        let mut pieces = 0;
+        let text = super::ask(&a, None, |_| pieces += 1).unwrap();
+        assert!(!text.is_empty() && pieces > 0);
     }
 }

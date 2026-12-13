@@ -54,7 +54,7 @@ You type math directly, as in a math editor, or as LaTeX in the box under each l
 
 - **Answers mode** shows the reason and the correct step right away. **Why?** explains the rule behind it.
 - **Practice mode** shows only the cross at first. Ask for a hint, then the reason, then the correct step, one at a time.
-- **Explain more** (optional) asks a language model running on your own computer, such as [LM Studio](https://lmstudio.ai) or [Ollama](https://ollama.com), to explain the step in plain words. The checker still decides what is right; the model only explains.
+- **Explain more** (optional, off by default) asks a language model to explain the step in plain words. Pick one in Settings: Claude or ChatGPT with your own API key, a server on your own computer such as [LM Studio](https://lmstudio.ai) or [Ollama](https://ollama.com), or the built-in model, a small model that runs inside Margin with [llama.cpp](https://github.com/ggml-org/llama.cpp) after a one-time download. The checker still decides what is right; the model only explains.
 
 ## Your exercises
 
@@ -92,11 +92,16 @@ The `.deb` and `.rpm` versions are updated by installing the new file.
 
 ## Privacy
 
-Margin works offline. Your exercises are kept in one file on your computer and are never uploaded. The app connects to the internet for one thing only: once at start and every six hours it reads a small file on GitHub to see whether there is a new version (this can be turned off in Settings). "Explain more" only talks to a model on your own computer (localhost).
+Margin works offline. Your exercises are kept in one file on your computer and are never uploaded. The app connects to the internet only for these:
+
+- **Updates:** once at start and every six hours it reads a small file on GitHub to see whether there is a new version (this can be turned off in Settings).
+- **Claude or ChatGPT, if you pick one:** when you press "Explain more", the lines of that part up to the flagged one, the checker's note and the correct step are sent to Anthropic or OpenAI with your own API key. Nothing else: not the title, other exercises or anything about you. Margin asks before the first send. The key is kept in your system's keychain, never in Margin's files.
+- **The built-in model, if you turn it on:** a one-time download of llama.cpp (from GitHub) and the model (from Hugging Face), each checked against a checksum built into Margin. After that it runs offline.
+
+With AI explanations off (the default), or with a local server or the built-in model, nothing about your work leaves your computer.
 
 ## Coming next
 
-- Explanations from Claude or ChatGPT with your own API key, or from a model that comes with Margin.
 - A history of your checks and a profile of your most common mistakes.
 - Units and dimensions checked in every step of a physics solution.
 - Plots of the functions in an exercise, in a side panel.

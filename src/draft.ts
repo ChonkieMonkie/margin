@@ -18,7 +18,7 @@
 // Exercises live in the library (src/library). The single draft that M1 kept here before the
 // library existed ("margin.draft.v1") is only read once, to import it.
 
-import { AI_DEFAULTS, isLocal, type AiSettings } from './ai';
+import { AI_DEFAULTS, readAiSettings, type AiSettings } from './ai';
 
 export const OLD_DRAFT_KEY = 'margin.draft.v1';
 
@@ -37,7 +37,7 @@ export interface Settings {
   autosave: boolean;
   /** Items in the Trash are deleted for good after this many days. */
   trashDays: number;
-  /** Optional explanations from a local model (M3). */
+  /** Optional AI explanations (M3 local; M5 any provider). Read from any earlier version. */
   ai: AiSettings;
   /** Look for a new version at start and every six hours (M4). Optional in saved data: on by default. */
   autoUpdate: boolean;
@@ -56,11 +56,7 @@ export function loadSettings(): Settings {
       theme,
       autosave: d.autosave !== false,
       trashDays: typeof d.trashDays === 'number' && TRASH_DAYS.includes(d.trashDays) ? d.trashDays : DEFAULTS.trashDays,
-      ai: {
-        enabled: d.ai?.enabled === true,
-        endpoint: typeof d.ai?.endpoint === 'string' && isLocal(d.ai.endpoint) ? d.ai.endpoint : AI_DEFAULTS.endpoint,
-        model: typeof d.ai?.model === 'string' ? d.ai.model : '',
-      },
+      ai: readAiSettings(d.ai),
       autoUpdate: d.autoUpdate !== false,
     };
   } catch {
@@ -95,6 +91,15 @@ export function loadView(): View {
     };
   } catch {
     return { current: null, open: [], sidebarHidden: false };
+  }
+}
+
+/** Whether a view was saved before (false on the very first start). */
+export function hasSavedView(): boolean {
+  try {
+    return localStorage.getItem(VIEW_KEY) !== null;
+  } catch {
+    return false;
   }
 }
 

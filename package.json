@@ -1,7 +1,7 @@
 {
   "name": "margin",
   "private": true,
-  "version": "0.5.0",
+  "version": "0.6.0",
   "license": "GPL-3.0-or-later",
   "type": "module",
   "packageManager": "pnpm@12.28.0",
@@ -11,7 +11,7 @@
     "tauri": "tauri",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && pnpm --filter @margin/checker typecheck && pnpm --filter @margin/library typecheck",
-    "test": "pnpm --filter @margin/checker test && pnpm --filter @margin/library test",
+    "test": "pnpm --filter @margin/checker test && pnpm --filter @margin/library test && vitest run src/",
     "licence": "node scripts/check-licence.mjs"
   },
   "dependencies": {
@@ -21,6 +21,7 @@
     "@margin/checker": "workspace:*",
     "@margin/library": "workspace:*",
     "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
     "katex": "^0.19.1",
@@ -39,6 +40,7 @@
     "globals": "^17",
     "typescript": "~6.0",
     "typescript-eslint": "^8",
-    "vite": "^8"
+    "vite": "^8",
+    "vitest": "^5.1.2"
   }
 }

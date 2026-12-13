@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import { useEffect, useState } from 'react';
-import { isLocal, listModels, testModel } from './ai';
+import { AiSection } from './AiSettings';
 import { TRASH_DAYS, type Settings, type Theme } from './draft';
 import { backend } from './library/backend';
 import { fileManager, keys, thisComputer } from './platform';
@@ -84,7 +84,7 @@ export function SettingsPage({ settings, update, openTests, library }: Props) {
         </div>
       </section>
 
-      <LocalAi settings={settings} update={update} />
+      <AiSection settings={settings} update={update} />
 
       <section>
         <h2>Saving</h2>
@@ -207,103 +207,6 @@ function Updates({ settings, update }: { settings: Settings; update: (patch: Par
           Check now
         </button>
       </div>
-    </section>
-  );
-}
-
-/** Settings → Local AI: explanations from a model on this computer (LM Studio, Ollama). */
-function LocalAi({ settings, update }: { settings: Settings; update: (patch: Partial<Settings>) => void }) {
-  const ai = settings.ai;
-  const [endpoint, setEndpoint] = useState(ai.endpoint);
-  const [models, setModels] = useState<string[] | null>(null);
-  const [test, setTest] = useState<{ state: 'idle' | 'busy' | 'ok' | 'failed'; text: string }>({ state: 'idle', text: '' });
-  const set = (patch: Partial<Settings['ai']>) => update({ ai: { ...ai, ...patch } });
-  const endpointOk = isLocal(endpoint);
-
-  useEffect(() => {
-    if (!ai.enabled) return;
-    let live = true;
-    listModels(ai).then(
-      (m) => live && setModels(m),
-      () => live && setModels(null),
-    );
-    return () => {
-      live = false;
-    };
-  }, [ai]);
-
-  const runTest = () => {
-    setTest({ state: 'busy', text: '' });
-    testModel(ai).then(
-      (s) => setTest({ state: 'ok', text: `Answered in ${s.toFixed(1)} s` }),
-      (e: unknown) => setTest({ state: 'failed', text: e instanceof Error ? e.message : String(e) }),
-    );
-  };
-
-  return (
-    <section>
-      <h2>Local AI</h2>
-      <div className="setting">
-        <div>
-          <div className="setting-name" id="ai-label">Explanations</div>
-          <div className="setting-help">“Explain more” under a flagged line asks a model on this computer to explain the step in your own words. The checker still decides what is right.</div>
-        </div>
-        <label className="switch">
-          <input type="checkbox" role="switch" aria-labelledby="ai-label" checked={ai.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
-          <span className="track" aria-hidden="true" />
-        </label>
-      </div>
-      {ai.enabled && (
-        <>
-          <div className="setting">
-            <div>
-              <div className="setting-name">
-                <label htmlFor="ai-endpoint">Endpoint</label>
-              </div>
-              <div className="setting-help">{endpointOk ? 'Only addresses on this computer. LM Studio: http://localhost:1234/v1, Ollama: http://localhost:11434/v1.' : 'Only addresses on this computer (http://localhost:…) are allowed.'}</div>
-            </div>
-            <input
-              id="ai-endpoint"
-              className={`text-input ${endpointOk ? '' : 'invalid'}`}
-              value={endpoint}
-              spellCheck={false}
-              onChange={(e) => setEndpoint(e.target.value)}
-              onBlur={() => endpointOk && endpoint !== ai.endpoint && set({ endpoint: endpoint.trim() })}
-            />
-          </div>
-          <div className="setting">
-            <div>
-              <div className="setting-name">
-                <label htmlFor="ai-model">Model</label>
-              </div>
-              <div className="setting-help">{models ? 'As listed by the server.' : 'The server did not list its models; type the id, or leave it empty for its default.'}</div>
-            </div>
-            {models && models.length ? (
-              <select id="ai-model" value={ai.model} onChange={(e) => set({ model: e.target.value })}>
-                <option value="">Server default</option>
-                {models.map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input id="ai-model" className="text-input" value={ai.model} spellCheck={false} placeholder="Server default" onChange={(e) => set({ model: e.target.value })} />
-            )}
-          </div>
-          <div className="setting">
-            <div>
-              <div className="setting-name">Test</div>
-              <div className={`setting-help ${test.state === 'ok' ? 'ok' : test.state === 'failed' ? 'bad' : ''}`}>
-                {test.state === 'idle' ? 'Ask the model for one word.' : test.state === 'busy' ? 'Waiting for the model…' : test.text}
-              </div>
-            </div>
-            <button className="quiet" onClick={runTest} disabled={test.state === 'busy'}>
-              Test
-            </button>
-          </div>
-        </>
-      )}
     </section>
   );
 }

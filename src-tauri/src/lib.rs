@@ -18,11 +18,13 @@
 // server for the optional explanations. The checker runs in the webview.
 
 mod ai;
+mod builtin;
 mod library;
 
 use library::{Draft, Event, Legacy, Library, Loaded, Version};
 use std::path::PathBuf;
 use std::sync::Mutex;
+use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
 struct Store {
@@ -102,14 +104,97 @@ fn library_reveal(store: State<Store>) -> Res<()> {
 }
 
 /// A request to a local AI server (localhost only), off the main thread.
-#[tauri::command]
-async fn ai_request(method: String, url: String, body: Option<String>) -> Res<String> {
-    tauri::async_runtime::spawn_blocking(move || ai::request(&method, &url, body.as_deref(), 120))
-        .await
-        .map_err(err)?
+fn data_dir(app: &AppHandle) -> Res<PathBuf> {
+    app.path().app_data_dir().map_err(err)
 }
 
-/// The draft and settings the app kept under its old identifier, read once to carry them over.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
+}
+
+/// Checks a pasted key with one free request (the list of models), then keeps it in the keychain.
+#[tauri::command]
+async fn ai_key_save(provider: String, key: String) -> Res<Vec<String>> {
+    blocking(move || {
+        let p = ai::Provider::parse(&provider)?;
+        let key = ai::clean_key(&key)?;
+        let models = ai::list_models(p, "", Some(&key))?;
+        ai::key_set(p, &key)?;
+        Ok(models)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn ai_key_hint(provider: String) -> Res<Option<String>> {
+    blocking(move || ai::key_hint(ai::Provider::parse(&provider)?)).await
+}
+
+#[tauri::command]
+async fn ai_key_remove(provider: String) -> Res<()> {
+    blocking(move || ai::key_delete(ai::Provider::parse(&provider)?)).await
+}
+
+#[tauri::command]
+async fn ai_models(provider: String, endpoint: String) -> Res<Vec<String>> {
+    blocking(move || ai::list_models(ai::Provider::parse(&provider)?, &endpoint, None)).await
+}
+
+/// One explanation; its text is sent to `on_text` piece by piece as it arrives.
+#[tauri::command]
+async fn ai_ask(app: AppHandle, ask: ai::Ask, on_text: Channel<String>) -> Res<String> {
+    let data = data_dir(&app)?;
+    blocking(move || {
+        let local = if ask.provider == "builtin" {
+            Some(builtin::ensure_running(&data, &ask.model)?)
+        } else {
+            None
+        };
+        let r = ai::ask(&ask, local.as_deref(), |t| {
+            on_text.send(t.to_string()).ok();
+            if local.is_some() {
+                builtin::touch();
+            }
+        });
+        if local.is_some() {
+            builtin::touch();
+        }
+        r
+    })
+    .await
+}
+
+#[tauri::command]
+fn builtin_status(app: AppHandle) -> Res<builtin::Status> {
+    Ok(builtin::status(&data_dir(&app)?))
+}
+
+#[tauri::command]
+async fn builtin_download(
+    app: AppHandle,
+    model: String,
+    on_progress: Channel<builtin::Progress>,
+) -> Res<()> {
+    let data = data_dir(&app)?;
+    blocking(move || {
+        builtin::download(&data, &model, &|p| {
+            on_progress.send(p).ok();
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+fn builtin_cancel() {
+    builtin::cancel();
+}
+
+#[tauri::command]
+async fn builtin_delete(app: AppHandle, model: Option<String>) -> Res<()> {
+    let data = data_dir(&app)?;
+    blocking(move || builtin::delete(&data, model.as_deref())).await
+}
+
 #[tauri::command]
 fn legacy_storage(app: AppHandle) -> Legacy {
     let (Ok(home), Ok(cache)) = (app.path().home_dir(), app.path().app_cache_dir()) else {
@@ -126,6 +211,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
@@ -151,8 +237,65 @@ pub fn run() {
             library_purge,
             library_reveal,
             legacy_storage,
-            ai_request
+            ai_key_save,
+            ai_key_hint,
+            ai_key_remove,
+            ai_models,
+            ai_ask,
+            builtin_status,
+            builtin_download,
+            builtin_cancel,
+            builtin_delete
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the Margin app");
+        .build(tauri::generate_context!())
+        .expect("error while starting the Margin app")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                builtin::stop();
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    /// Downloads llama.cpp and the small model into Margin's data folder (2.7 GB), then asks the
+    /// built-in model for one explanation: `cargo test live_builtin -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_builtin() {
+        let home = std::env::var("HOME").unwrap();
+        let data =
+            std::path::PathBuf::from(home).join("Library/Application Support/app.margin.desktop");
+        let t0 = std::time::Instant::now();
+        crate::builtin::download(&data, "small", &|p| {
+            if p.done == p.total {
+                println!("{} done: {} bytes", p.what, p.total);
+            }
+        })
+        .unwrap();
+        println!("downloaded in {:.0} s", t0.elapsed().as_secs_f64());
+        let t1 = std::time::Instant::now();
+        let base = crate::builtin::ensure_running(&data, "small").unwrap();
+        println!("started in {:.1} s at {base}", t1.elapsed().as_secs_f64());
+        let ask = crate::ai::Ask {
+            provider: "builtin".into(),
+            model: "small".into(),
+            endpoint: String::new(),
+            system: "You explain one step of a student's math solution. A computer algebra system has already checked the step and found what is wrong. Never judge whether the step is right yourself. Explain why the step goes wrong, in two or three short sentences.".into(),
+            user: "1: $\\int_0^1 x e^x\\,dx$\n2: $= [x e^x]_0^1 + \\int_0^1 e^x\\,dx$\nKind of step: Integration by parts\nChecker's finding: Wrong sign in front of the integral.\nA correct version of line 2: $= [x e^x]_0^1 - \\int_0^1 e^x\\,dx$".into(),
+            max_tokens: 400,
+        };
+        let t2 = std::time::Instant::now();
+        let mut first = None;
+        let text = crate::ai::ask(&ask, Some(&base), |_| {
+            first.get_or_insert(t2.elapsed().as_secs_f64());
+        })
+        .unwrap();
+        println!(
+            "first text after {:.1} s, all in {:.1} s:\n{text}",
+            first.unwrap_or(0.0),
+            t2.elapsed().as_secs_f64()
+        );
+        crate::builtin::stop();
+    }
 }

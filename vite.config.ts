@@ -16,10 +16,19 @@
 
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import pkg from './package.json' with { type: 'json' };
+
+const { version } = pkg;
 
 // Tauri expects a fixed port and must not have its Rust folder watched.
 export default defineConfig({
   plugins: [react()],
+  // The app's version and this build, for caches that must be rebuilt when the checker changes
+  // (local builds keep the version number of the last release).
+  define: {
+    'import.meta.env.VITE_APP_VERSION': JSON.stringify(version),
+    'import.meta.env.VITE_BUILD_ID': JSON.stringify(`${version}+${Date.now()}`),
+  },
   clearScreen: false,
   server: { port: 1420, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],

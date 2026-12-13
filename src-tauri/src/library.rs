@@ -24,7 +24,9 @@
 //!   exercise, closing, a pause).
 //!
 //! Rows are only ever deleted by `purge`, which the UI calls for items that have been in the
-//! Trash longer than the user's setting, or that the user deletes forever by hand.
+//! Trash longer than the user's setting, or that the user deletes forever by hand, and by
+//! `clear_history`, when the user clears the history in Settings (each exercise keeps its newest
+//! version).
 
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
@@ -85,6 +87,18 @@ pub struct Draft {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Version {
+    pub exercise: String,
+    pub at: i64,
+    pub reason: String,
+    pub title: String,
+    pub lines: String,
+    pub status: String,
+}
+
+/// A saved version as it is read back, with its row id (for the history and the error profile).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct StoredVersion {
+    pub id: i64,
     pub exercise: String,
     pub at: i64,
     pub reason: String,
@@ -199,6 +213,39 @@ impl Library {
             params![v.exercise, v.at, v.reason, v.title, v.lines, v.status],
         )?;
         Ok(())
+    }
+
+    /// The saved versions of one exercise, or of all exercises, oldest first. Read only.
+    pub fn versions(&self, exercise: Option<&str>) -> rusqlite::Result<Vec<StoredVersion>> {
+        let mut stmt = self.db.prepare(
+            "SELECT id, exercise, at, reason, title, lines, status FROM versions
+             WHERE ?1 IS NULL OR exercise = ?1 ORDER BY at, id",
+        )?;
+        let rows = stmt.query_map([exercise], |r| {
+            Ok(StoredVersion {
+                id: r.get(0)?,
+                exercise: r.get(1)?,
+                at: r.get(2)?,
+                reason: r.get(3)?,
+                title: r.get(4)?,
+                lines: r.get(5)?,
+                status: r.get(6)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    /// Deletes every version except the newest of each exercise, for good (Settings, "Clear
+    /// history"). Returns how many were deleted. The file is then made smaller.
+    pub fn clear_history(&mut self) -> rusqlite::Result<usize> {
+        let n = self.db.execute(
+            "DELETE FROM versions WHERE id NOT IN (SELECT MAX(id) FROM versions GROUP BY exercise)",
+            [],
+        )?;
+        if n > 0 {
+            self.db.execute_batch("VACUUM")?;
+        }
+        Ok(n)
     }
 
     /// Deletes everything about these folders and exercises, for good.
@@ -335,6 +382,56 @@ mod tests {
         assert_eq!(l.drafts.len(), 1);
         assert_eq!(l.drafts[0].title, "Second");
         assert_eq!(l.versions, 2);
+    }
+
+    #[test]
+    fn reads_versions_of_one_exercise_or_all() {
+        let lib = Library::in_memory().unwrap();
+        let v = |e: &str, at: i64| Version {
+            exercise: e.into(),
+            at,
+            reason: "check".into(),
+            title: "T".into(),
+            lines: "[\"x\"]".into(),
+            status: "ok".into(),
+        };
+        lib.add_version(&v("e1", 3)).unwrap();
+        lib.add_version(&v("e2", 1)).unwrap();
+        lib.add_version(&v("e1", 2)).unwrap();
+        let one = lib.versions(Some("e1")).unwrap();
+        assert_eq!(one.iter().map(|v| v.at).collect::<Vec<_>>(), [2, 3]);
+        assert!(one.iter().all(|v| v.exercise == "e1" && v.id > 0));
+        assert_eq!(lib.versions(None).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn clearing_the_history_keeps_the_newest_version_of_each_exercise() {
+        let mut lib = Library::in_memory().unwrap();
+        for (ex, at, title) in [
+            ("a", 1, "a1"),
+            ("b", 2, "b1"),
+            ("a", 3, "a2"),
+            ("a", 4, "a3"),
+        ] {
+            lib.add_version(&Version {
+                exercise: ex.into(),
+                at,
+                reason: "check".into(),
+                title: title.into(),
+                lines: "[]".into(),
+                status: String::new(),
+            })
+            .unwrap();
+        }
+        assert_eq!(lib.clear_history().unwrap(), 2);
+        let left: Vec<String> = lib
+            .versions(None)
+            .unwrap()
+            .into_iter()
+            .map(|v| v.title)
+            .collect();
+        assert_eq!(left, ["b1", "a3"]);
+        assert_eq!(lib.clear_history().unwrap(), 0);
     }
 
     #[test]

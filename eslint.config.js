@@ -29,4 +29,6 @@ export default tseslint.config(
     rules: { ...reactHooks.configs.recommended.rules },
   },
   { files: ['**/*.{js,mjs}'], extends: [js.configs.recommended], languageOptions: { globals: globals.node } },
+  // the Windows installer's page runs in WebView2
+  { files: ['installer/windows/ui/**/*.js'], languageOptions: { globals: globals.browser, sourceType: 'script' } },
 );

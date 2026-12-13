@@ -31,6 +31,7 @@ import {
   foldersToShow,
   isLive,
   legacyDraft,
+  mistakeScope,
   restoreEvents,
   search,
   trashItems,
@@ -230,3 +231,36 @@ describe('opening an exercise', () => {
     expect(openLines([])).toEqual(['']);
   });
 });
+
+describe('mistakeScope', () => {
+  it('counts a folder with the folders inside it, and everything for null', () => {
+    const lib = fold(BASE, DRAFTS);
+    expect([...mistakeScope(lib, null)].sort()).toEqual(['e1', 'e2', 'e3']);
+    expect([...mistakeScope(lib, 'calc')].sort()).toEqual(['e1', 'e2']);
+    expect([...mistakeScope(lib, 'ch10')]).toEqual([]);
+  });
+
+  it('leaves out folders marked so, with what is inside them, until they are counted again', () => {
+    const left = fold([...BASE, ...log([8, 'calc', { kind: 'folder.mistakes', leftOut: true }])], DRAFTS);
+    expect(left.folders.get('calc')?.leftOut).toBe(true);
+    expect([...mistakeScope(left, null)]).toEqual(['e3']);
+    const back = fold([...BASE, ...log([8, 'calc', { kind: 'folder.mistakes', leftOut: true }], [9, 'calc', { kind: 'folder.mistakes', leftOut: false }])], DRAFTS);
+    expect([...mistakeScope(back, null)].sort()).toEqual(['e1', 'e2', 'e3']);
+  });
+
+  it('leaves out exercises in the Trash', () => {
+    const lib = fold([...BASE, ...log([8, 'e2', { kind: 'trash' }])], DRAFTS);
+    expect([...mistakeScope(lib, null)].sort()).toEqual(['e1', 'e3']);
+  });
+});
+
+describe('Reset Mistakes', () => {
+  it('counts from the time of the newest reset, and again from the start after undo', () => {
+    expect(fold(BASE, DRAFTS).mistakesSince).toBeNull();
+    const reset = fold([...BASE, ...log([50, 'library', { kind: 'mistakes.reset' }], [70, 'library', { kind: 'mistakes.reset' }])], DRAFTS);
+    expect(reset.mistakesSince).toBe(70);
+    const undone = fold([...BASE, ...log([50, 'library', { kind: 'mistakes.reset' }], [60, 'library', { kind: 'mistakes.reset', undo: true }])], DRAFTS);
+    expect(undone.mistakesSince).toBeNull();
+  });
+});
+

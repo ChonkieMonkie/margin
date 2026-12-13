@@ -1,0 +1,42 @@
+<!doctype html>
+<!-- Margin's installer and uninstaller (SetupBuilder web UI). Both use this
+     page; app.js picks the flow from setup.info.mode.
+     Written by TheBlueBurger (https://github.com/TheBlueBurger) for Margin. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <title>Margin Setup</title>
+</head>
+<body>
+  <main id="view" aria-live="polite"></main>
+
+  <!-- A page from Margin itself (installer only) -->
+  <aside id="sheet" aria-hidden="true">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="page-dark.avif">
+      <img src="page-light.avif" alt="">
+    </picture>
+  </aside>
+
+  <div id="modal" class="modal" hidden>
+    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-text">
+      <h3 id="modal-title"></h3>
+      <p id="modal-text"></p>
+      <div class="dialog-buttons">
+        <button type="button" id="modal-no" class="quiet"></button>
+        <button type="button" id="modal-yes" class="primary"></button>
+      </div>
+    </div>
+  </div>
+
+  <dialog id="license" aria-labelledby="license-title">
+    <h3 id="license-title">License</h3>
+    <pre id="license-text" tabindex="0"></pre>
+    <div class="dialog-buttons"><button type="button" id="license-close" class="primary">Close</button></div>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

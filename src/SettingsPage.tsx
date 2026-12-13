@@ -17,7 +17,9 @@
 import { useEffect, useState } from 'react';
 import { AiSection } from './AiSettings';
 import { TRASH_DAYS, type Settings, type Theme } from './draft';
+import { Dialog } from './Dialog';
 import { backend } from './library/backend';
+import { store } from './library/store';
 import { fileManager, keys, thisComputer } from './platform';
 import { appVersion, checkForUpdate, updatesSupported, useUpdates } from './updates';
 
@@ -32,11 +34,13 @@ interface Props {
   update: (patch: Partial<Settings>) => void;
   openTests: () => void;
   library: { exercises: number; versions: number; bytes: number; native: boolean };
+  /** "Reset Mistakes": the Mistakes page counts checks from this time on. */
+  mistakesSince: number | null;
 }
 
 const size = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
-export function SettingsPage({ settings, update, openTests, library }: Props) {
+export function SettingsPage({ settings, update, openTests, library, mistakesSince }: Props) {
   return (
     <div className="settings">
       <h1>Settings</h1>
@@ -133,6 +137,8 @@ export function SettingsPage({ settings, update, openTests, library }: Props) {
         </div>
       </section>
 
+      <HistorySection mistakesSince={mistakesSince} />
+
       <Updates settings={settings} update={update} />
 
       <section>
@@ -154,6 +160,83 @@ export function SettingsPage({ settings, update, openTests, library }: Props) {
 }
 
 /** Settings → Updates: the version, automatic checks, and a check by hand. */
+const day = (at: number) => new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+/** Clearing the history and resetting the Mistakes page (M6). */
+function HistorySection({ mistakesSince }: Pick<Props, 'mistakesSince'>) {
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState('');
+  /** How many versions clearing deletes: all but the newest of each exercise. */
+  const [older, setOlder] = useState<number | null>(null);
+  const ask = async () => {
+    setAsking(true);
+    setOlder(null);
+    const all = await backend.versions().catch(() => null);
+    setOlder(all ? all.length - new Set(all.map((v) => v.exercise)).size : null);
+  };
+  const clear = async () => {
+    setBusy(true);
+    try {
+      const n = await store.clearHistory();
+      setDone(n === 0 ? 'There was no older version to delete.' : `Deleted ${n === 1 ? '1 older version' : `${n} older versions`}.`);
+    } finally {
+      setBusy(false);
+      setAsking(false);
+    }
+  };
+  return (
+    <>
+      <section>
+        <h2>History and mistakes</h2>
+        <div className="setting">
+          <div>
+            <div className="setting-name">Mistakes</div>
+            <div className="setting-help" role="status">
+              {mistakesSince === null
+                ? 'The Mistakes page counts every check. Reset it to count only from now on; your exercises and their history stay as they are.'
+                : `The Mistakes page counts checks from ${day(mistakesSince)} on.`}
+            </div>
+          </div>
+          {mistakesSince === null ? (
+            <button className="quiet" onClick={() => void store.resetMistakes()}>
+              Reset Mistakes
+            </button>
+          ) : (
+            <button className="quiet" onClick={() => void store.resetMistakes(true)}>
+              Count every check again
+            </button>
+          )}
+        </div>
+        <div className="setting">
+          <div>
+            <div className="setting-name">History</div>
+            <div className="setting-help" role="status">
+              {done || 'Every check and save keeps a version of the exercise. Clearing the history keeps only the current text of each exercise.'}
+            </div>
+          </div>
+          <button className="quiet danger" disabled={busy} onClick={() => void ask()}>
+            Clear history
+          </button>
+        </div>
+      </section>
+      {asking && (
+        <Dialog
+          title="Clear the history?"
+          onCancel={() => !busy && setAsking(false)}
+          buttons={[
+            { label: 'Cancel', onClick: () => !busy && setAsking(false) },
+            { label: busy ? 'Clearing…' : 'Clear history', kind: 'danger', onClick: () => !busy && void clear() },
+          ]}
+        >
+          Every exercise keeps its current text and nothing else: {older === null ? 'its older versions are' : older === 1 ? '1 older version is' : `${older} older versions are`} deleted for
+          good. The Mistakes page then counts only the checks that are left. This cannot be undone.
+        </Dialog>
+      )}
+    </>
+  );
+}
+
 function Updates({ settings, update }: { settings: Settings; update: (patch: Partial<Settings>) => void }) {
   const { state } = useUpdates();
   const [version, setVersion] = useState('');

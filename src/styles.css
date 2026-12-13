@@ -150,7 +150,9 @@ button.link { background: none; border: none; padding: 0; color: var(--ok); font
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* ---------- switch ---------- */
-.switch { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; cursor: pointer; user-select: none; }
+/* position: the hidden checkbox stays inside its switch; placed in the page, it made the whole
+   window taller than the app, so Settings scrolled on past its end (M6 fix). */
+.switch { position: relative; display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; cursor: pointer; user-select: none; }
 .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .switch .track { position: relative; width: 34px; height: 20px; border-radius: 999px; background: var(--line); transition: background 0.15s; flex: none; }
 .switch .track::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--surface); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25); transition: transform 0.15s; }
@@ -187,7 +189,16 @@ button.link { background: none; border: none; padding: 0; color: var(--ok); font
 .row.stale .gutter .mark, .row.stale .issue, .row.stale .note { opacity: 0.4; }
 
 /* The math field: plain math on the page, no box, no keyboard or menu toggles. */
-.math-field-host { min-width: 0; }
+.math-field-host { min-width: 0; position: relative; }
+/* The "where" underline: a red line under the wrong term, inside the math field (M6), drawn as
+   the correct step's mark is (.correct-step .mnhl), in the error colour. */
+.where-line {
+  position: absolute;
+  height: 1.5px;
+  pointer-events: none;
+  background: var(--error);
+}
+.editor.read-only math-field { cursor: default; }
 math-field {
   display: block;
   width: 100%;
@@ -273,7 +284,7 @@ main.settings { background: var(--page); }
 .settings { width: 100%; max-width: 680px; margin: 0 auto; padding: 28px 32px 48px; }
 .settings h1 { margin: 0 0 20px; font: 600 28px var(--serif); }
 .settings section { margin-bottom: 26px; }
-.settings h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.settings section > h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .setting + .setting { margin-top: 8px; }
 .setting select { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); }
 .setting { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
@@ -493,10 +504,22 @@ button.tool.icon.flag.on .icon path, .flag-mark path { fill: currentColor; }
 .update-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .update-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); flex: none; }
 .update-gap { flex: 1; }
-.update-notes { margin: 8px 0 2px 18px; color: var(--muted); white-space: pre-wrap; line-height: 1.5; max-height: 160px; overflow: auto; }
 .update-progress { flex: 1; max-width: 240px; height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .update-progress span { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
 .update-bar button.small { padding: 5px 11px; font-size: 13px; border-radius: 8px; }
+
+/* the update card at the bottom of the sidebar (as in the user's other app) */
+.update-card { margin: auto 0 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 12%, var(--surface)); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.update-head { align-self: stretch; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.update-icon { width: 18px; height: 18px; flex: none; color: var(--accent); fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.update-version { margin-left: auto; font-size: 12px; font-weight: 700; color: var(--muted); }
+.update-button { align-self: stretch; min-height: 36px; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-size: 13.5px; font-weight: 700; }
+.update-button:hover { filter: brightness(1.08); }
+.update-button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.update-card .link { font-size: 12.5px; }
+.update-note { margin: 0; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+.update-card-bar { align-self: stretch; height: 6px; border-radius: 999px; background: var(--line); overflow: hidden; }
+.update-card-bar span { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
 
 /* ---------- Settings → AI explanations (M5) ---------- */
 .section-help { margin: 0 0 10px; font-size: 13px; color: var(--muted); line-height: 1.45; }
@@ -533,3 +556,109 @@ button.tool.icon.flag.on .icon path, .flag-mark path { fill: currentColor; }
 .ai-progress .bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
 .ai-advanced summary { font-size: 12.5px; font-weight: 500; color: var(--ok); cursor: pointer; }
 .ai-advanced .ai-row { margin-top: 8px; }
+
+/* ---------- history (M6) ---------- */
+.app-bar .history-toggle { order: 2; display: inline-flex; align-items: center; gap: 6px; }
+.editor-row { flex: 1; display: flex; min-height: 0; }
+.editor-col { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.version-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 16px 32px 0; padding: 9px 12px; border-radius: 10px; font-size: 13px; background: color-mix(in srgb, var(--accent) 12%, var(--page)); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.version-banner .version-what { flex: 1; min-width: 0; }
+.version-banner button.quiet { padding: 5px 10px; font-size: 13px; border-radius: 8px; }
+.version-banner button.primary { padding: 5px 12px; font-size: 13px; }
+.history { width: 300px; flex: none; position: sticky; top: 0; align-self: flex-start; height: calc(100vh - 48px); display: flex; flex-direction: column; border-left: 1px solid var(--line); background: var(--bar); }
+.history-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 14px; border-bottom: 1px solid var(--line); }
+.history-title { flex: 1; font-weight: 600; font-size: 14px; }
+.history-list { flex: 1; overflow-y: auto; padding: 4px 6px; }
+.history-day { padding: 12px 10px 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; color: var(--muted); }
+.history-item { width: 100%; display: flex; align-items: flex-start; gap: 10px; padding: 7px 10px; border: 1px solid transparent; border-radius: 8px; background: transparent; text-align: left; }
+.history-item:hover { background: var(--hover); }
+.history-item.on { background: color-mix(in srgb, var(--accent) 14%, transparent); border-color: var(--accent); }
+.history-mark { width: 16px; flex: none; display: inline-flex; justify-content: center; padding-top: 1px; }
+.history-mark .dot { width: 9px; height: 9px; margin-top: 3px; border-radius: 50%; border: 1.5px solid var(--muted); }
+.history-what { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.history-name { font-size: 13px; font-weight: 500; }
+.history-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-time { font-size: 12px; color: var(--muted); flex: none; }
+.history-empty { padding: 8px 10px; font-size: 12.5px; color: var(--muted); }
+.history-foot { padding: 10px 14px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+
+/* ---------- Mistakes, the error profile (M6) ---------- */
+main.mistakes { background: var(--page); }
+.mistakes-page { width: 100%; max-width: 860px; margin: 0 auto; padding: 28px 32px 48px; display: flex; flex-direction: column; gap: 14px; }
+.mistakes-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.mistakes-head h1 { flex: 1; margin: 0; font: 600 28px var(--serif); }
+.course-pick { font: inherit; font-size: 13px; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; max-width: 260px; }
+.mistakes-progress { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; font-size: 13px; }
+.mistakes-progress .bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.mistakes-progress .bar > span { display: block; height: 100%; background: var(--accent); transition: width 0.2s; }
+.mistakes-progress .note { font-size: 12px; color: var(--muted); }
+.mistakes-top { display: flex; gap: 14px; align-items: center; padding: 14px 16px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 12%, var(--page)); border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.top-count { font: 700 30px var(--sans, inherit); color: var(--accent); flex: none; }
+.top-title { font-weight: 600; font-size: 15px; }
+.top-sub { font-size: 13px; line-height: 1.5; color: var(--muted); }
+.mistakes-count { font-size: 12px; color: var(--muted); }
+.mistake { border-bottom: 1px solid var(--line); }
+.mistake-row { width: 100%; display: flex; align-items: center; gap: 14px; padding: 10px 4px; background: transparent; border: none; text-align: left; border-radius: 8px; }
+.mistake-row:hover { background: var(--hover); }
+.mistake-n { width: 28px; text-align: right; font-weight: 700; font-size: 18px; flex: none; }
+.mistake-what { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mistake-name { font-weight: 500; font-size: 14px; }
+.mistake-sub { font-size: 12px; color: var(--muted); }
+.mistake-more { font-size: 12px; color: var(--muted); width: 64px; text-align: right; flex: none; }
+.spark { display: inline-flex; align-items: flex-end; gap: 3px; height: 18px; flex: none; }
+.spark i { width: 6px; border-radius: 2px; background: var(--muted); opacity: 0.3; }
+.spark i.on { opacity: 1; }
+.spark i.on { background: var(--error); }
+.examples { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 12px 42px; }
+/* one wrong line, the right one under it, and the link to the version on the right */
+.example { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px 16px; padding: 10px 14px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); font-size: 15px; }
+.example .ex-lines { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+/* a long line scrolls sideways instead of breaking in the middle of a bracket */
+.example .ex-math { min-width: 0; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+.example .ex-math .katex-html { white-space: nowrap; }
+.example .ex-right { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.example .ex-should { flex: none; font-size: 12px; color: var(--muted); }
+/* what is wrong in the line, and what changed in the right one (as in the editor) */
+.example .mnbad { color: var(--error); border-bottom: 1.5px solid var(--error); padding-bottom: 1px; }
+.example .mnhl { color: var(--warn); border-bottom: 1.5px solid var(--warn); padding-bottom: 1px; }
+.example .ex-open { flex: none; margin-left: auto; font-size: 12px; white-space: nowrap; padding-top: 4px; }
+.ex-more { font-size: 12px; color: var(--muted); }
+.left-out { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); }
+
+/* ---------- export (M6) ---------- */
+.export { display: flex; flex-direction: column; gap: 10px; min-width: 340px; font-size: 13.5px; }
+.export p { margin: 0; }
+.export-what { color: var(--muted); }
+.export-choice { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.export-choice > span { display: flex; flex-direction: column; }
+.export-help { font-size: 12.5px; color: var(--muted); }
+.export-check { display: flex; gap: 10px; align-items: center; cursor: pointer; }
+.export hr { width: 100%; border: none; border-top: 1px solid var(--line); margin: 2px 0; }
+.export-error { color: var(--error); }
+
+/* The printed export: hidden on screen, the only thing on paper. Light colours whatever the theme. */
+.print-doc { display: none; }
+@media print {
+  @page { margin: 16mm; }
+  html, body { background: #fff !important; }
+  .app, .dialog-backdrop, .toast { display: none !important; }
+  /* the light palette, also when the app is dark */
+  .print-doc {
+    display: block; color: #1f2328; font-family: var(--sans, sans-serif);
+    --ink: #1f2328; --muted: #5f6670; --line: #e6e2d8; --surface: #fff; --page: #fff;
+    --ok: #1f5fbf; --error: #b3261e; --warn: #e0a500; --unknown: #6b6f76;
+  }
+  .print-ex.new-page { break-before: page; }
+  .print-ex h1 { font: 600 22px var(--serif); margin: 0 0 12px; }
+  .print-ex h2 { font: 600 15px var(--serif); margin: 16px 0 6px; }
+  .print-place { font-size: 10px; letter-spacing: 0.06em; text-transform: uppercase; color: #5f6670; margin-bottom: 4px; }
+  .print-line { display: flex; gap: 10px; align-items: flex-start; padding: 5px 0; break-inside: avoid; font-size: 16px; }
+  .print-num { width: 16px; text-align: right; font-size: 10px; color: #5f6670; padding-top: 4px; }
+  .print-mark { width: 18px; flex: none; padding-top: 2px; }
+  .print-body { flex: 1; min-width: 0; }
+  .print-note { font-size: 11.5px; line-height: 1.45; color: #5f6670; margin-top: 2px; }
+  .print-note.error { color: #b3261e; }
+  .print-fix { font-size: 12px; color: #1f5fbf; margin-top: 2px; }
+  .print-foot { margin-top: 24px; font-size: 9.5px; color: #5f6670; }
+}
+.setting > button { flex: none; white-space: nowrap; }

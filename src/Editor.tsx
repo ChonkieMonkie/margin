@@ -85,9 +85,21 @@ interface EditorProps {
   /** Bookmarked to come back to: after a clean check, offer to remove the bookmark. */
   flagged?: boolean;
   onUnflag?: () => void;
+  /** An old version from the history: shown and checked, never changed. */
+  readOnly?: boolean;
 }
 
-export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiConsent, initial, focusTitle, titlePlaceholder, checkOnOpen, onChange, onChecked, flagged, onUnflag }: EditorProps) {
+/** The term a wrong line's error is about, for the underline in the math field. */
+function wrongTerm(r: LineResult | undefined): { term: string; link?: number; sign?: boolean } | undefined {
+  for (const i of r?.issues ?? []) {
+    const d = i.diagnosis;
+    // a sign error underlines only the sign
+    if (i.severity === 'error' && (d.kind === 'sign' || d.kind === 'wrong-term' || d.kind === 'extra-term')) return { term: d.term, link: i.link, sign: d.kind === 'sign' };
+  }
+  return undefined;
+}
+
+export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiConsent, initial, focusTitle, titlePlaceholder, checkOnOpen, onChange, onChecked, flagged, onUnflag, readOnly }: EditorProps) {
   const [title, setTitle] = useState(initial.title);
   const [lines, setLines] = useState<Line[]>(() => openLines(initial.lines).map((l) => newLine(l)));
   const [focusedId, setFocusedId] = useState<number>(() => lines[0].id);
@@ -114,10 +126,10 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
   useEffect(() => {
     const latex = lines.map((l) => l.latex);
     const key = JSON.stringify([title, latex.length === 1 && latex[0] === '' ? [] : latex]);
-    if (key === reported.current) return;
+    if (key === reported.current || readOnly) return;
     reported.current = key;
     onChangeRef.current(title, latex);
-  }, [title, lines]);
+  }, [title, lines, readOnly]);
 
   useEffect(() => {
     if (focusTitle) titleBox.current?.select();
@@ -153,6 +165,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
     linesRef.current = lines;
   });
 
+  const readOnlyRef = useRef(readOnly);
   const checkQueued = useRef(false);
   const checkReq = useRef(0);
   const mounted = useRef(true);
@@ -184,7 +197,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
       });
       setChecked({ snapshot: current.map((l) => ({ ...l })), results, follows: fmap, ms, run: ++runs });
       setChecking(false);
-      onCheckedRef.current(worstMark(current.map((l, i) => (l.latex.trim() ? res[i]?.status : undefined))), parts);
+      if (!readOnlyRef.current) onCheckedRef.current(worstMark(current.map((l, i) => (l.latex.trim() ? res[i]?.status : undefined))), parts);
       });
     }, 0);
   }, []);
@@ -408,8 +421,8 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
   const isEmpty = lines.length === 1 && lines[0].latex === '' && title === '';
 
   return (
-    <div className="editor">
-      {toolbar &&
+    <div className={`editor ${readOnly ? 'read-only' : ''}`}>
+      {toolbar && !readOnly &&
         createPortal(
           <>
             <button className="tool" onClick={() => setShowSource((s) => !s)} aria-pressed={showSource}>
@@ -435,6 +448,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
           ref={titleBox}
           className="doc-title"
           value={title}
+          readOnly={readOnly}
           placeholder={titlePlaceholder}
           aria-label="Exercise title"
           onChange={(e) => setTitle(e.target.value)}
@@ -493,6 +507,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
                 <input
                   className="part-label"
                   value={label}
+                  readOnly={readOnly}
                   size={Math.max(1, label.length)}
                   aria-label="Part label"
                   spellCheck={false}
@@ -511,9 +526,9 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
                   </span>
                 )}
                 <span className="part-sum">{sum?.text}</span>
-                <button className="tool icon part-remove" title="Remove this heading (its lines stay)" aria-label={`Remove the heading of part ${label}`} onClick={() => removeHead(i)}>
+                {!readOnly && <button className="tool icon part-remove" title="Remove this heading (its lines stay)" aria-label={`Remove the heading of part ${label}`} onClick={() => removeHead(i)}>
                   <Icon name="trash" size={13} />
-                </button>
+                </button>}
               </li>
             );
           }
@@ -530,6 +545,8 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
               <div className="body">
                 <MathField
                   value={line.latex}
+                  readOnly={readOnly}
+                  underline={!stale && !practice && show ? wrongTerm(res) : undefined}
                   placeholder={i === 0 ? PLACEHOLDER : i === lines.length - 1 ? '\\text{Next step…}' : ''}
                   focusRequest={focusReq?.id === line.id && focusReq.into === 'math' ? { nonce: focusReq.nonce, atEnd: focusReq.atEnd } : undefined}
                   onInput={(v) => setLatex(i, v)}
@@ -541,7 +558,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
                   onPasteLines={(p) => pasteLines(i, p)}
                   register={(f) => (f ? focusers.current.set(line.id, f) : focusers.current.delete(line.id))}
                 />
-                {(showSource || line.id === focusedId) && (
+                {!readOnly && (showSource || line.id === focusedId) && (
                   <div className="source-wrap">
                     <input
                       ref={(el) => {
@@ -658,7 +675,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
                     ai={ai}
                     onAiConsent={onAiConsent}
                     practice={practice}
-                    onReplace={(latex) => setLatex(i, latex)}
+                    onReplace={readOnly ? undefined : (latex) => setLatex(i, latex)}
                   />
                 )}
                 {follows !== undefined && (
@@ -670,7 +687,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
         })}
       </ol>
 
-      {isEmpty && (
+      {isEmpty && !readOnly && (
         <div className="empty">
           <h2>Write your solution, one step per line</h2>
           <p>
@@ -683,11 +700,11 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
         </div>
       )}
 
-      <div className="add-part-row">
+      {!readOnly && <div className="add-part-row">
         <button className="quiet add-part" onClick={addPart} title="Add a part to this exercise">
           <Icon name="plus" size={13} /> Add part {nextLabel(labels.length ? labels : lines.some((l) => l.latex.trim()) ? ['a'] : [])}
         </button>
-      </div>
+      </div>}
 
       {checked && <div className="timing">Checked in {checked.ms.toFixed(0)} ms</div>}
 
@@ -708,7 +725,7 @@ interface AiContext {
   numbers: string[];
 }
 
-function LineMessages({ result, latex, context, ai, onAiConsent, practice, onReplace }: { result: LineResult; latex: string; context: AiContext; ai: AiSettings; onAiConsent: (p: CloudId) => void; practice: boolean; onReplace: (latex: string) => void }) {
+function LineMessages({ result, latex, context, ai, onAiConsent, practice, onReplace }: { result: LineResult; latex: string; context: AiContext; ai: AiSettings; onAiConsent: (p: CloudId) => void; practice: boolean; onReplace?: (latex: string) => void }) {
   const many = equalsCount(latex) >= 2;
   // "Use it" replaces the line only when it is a single "= …" step.
   const single = /^\s*=/.test(latex) && equalsCount(latex) === 1;
@@ -721,8 +738,8 @@ function LineMessages({ result, latex, context, ai, onAiConsent, practice, onRep
           practice={practice}
           explainer={ai.provider !== 'off' && issue.severity !== 'unknown' ? { ai, context, onConsent: onAiConsent, run: (onText) => explain(ai, issue, context.lines, (k) => context.numbers[k], onText) } : undefined}
           where={many && issue.link !== undefined ? `At the ${ordinal(issue.link + 1)} “=”: ` : ''}
-          use={single && issue.correct ? () => onReplace(`= ${issue.correct}`) : undefined}
-          addCondition={issue.diagnosis.kind === 'condition-negative' && issue.diagnosis.suggest ? () => onReplace(`${latex.trimEnd()}, \\quad ${issue.diagnosis.kind === 'condition-negative' ? issue.diagnosis.suggest : ''}`) : undefined}
+          use={onReplace && single && issue.correct ? () => onReplace(`= ${issue.correct}`) : undefined}
+          addCondition={onReplace && issue.diagnosis.kind === 'condition-negative' && issue.diagnosis.suggest ? () => onReplace(`${latex.trimEnd()}, \\quad ${issue.diagnosis.kind === 'condition-negative' ? issue.diagnosis.suggest : ''}`) : undefined}
         />
       ))}
       {result.notes.map((n, k) => (

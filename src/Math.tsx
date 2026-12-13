@@ -18,7 +18,15 @@ import katex from 'katex';
 import 'katex/dist/katex.min.css';
 
 // \mnhl{…} marks the part of a correct step that differs from the user's line (the checker writes it).
-const MACROS = { '\\mnhl': '\\htmlClass{mnhl}{#1}' };
+const MACROS = {
+  '\\mnhl': '\\htmlClass{mnhl}{#1}',
+  // \mnbad{…} marks the wrong term of a line (the Mistakes page)
+  '\\mnbad': '\\htmlClass{mnbad}{#1}',
+  // MathLive's names for d, e and i, which KaTeX does not know
+  '\\differentialD': '\\mathrm{d}',
+  '\\exponentialE': '\\mathrm{e}',
+  '\\imaginaryI': '\\mathrm{i}',
+};
 
 function render(latex: string, display: boolean): string {
   return katex.renderToString(latex, {
@@ -26,8 +34,8 @@ function render(latex: string, display: boolean): string {
     displayMode: display,
     strict: 'ignore',
     macros: { ...MACROS },
-    // only the class used by \mnhl; no links, ids or styles from LaTeX
-    trust: (ctx) => ctx.command === '\\htmlClass' && ctx.class === 'mnhl',
+    // only the classes used by \mnhl and \mnbad; no links, ids or styles from LaTeX
+    trust: (ctx) => ctx.command === '\\htmlClass' && (ctx.class === 'mnhl' || ctx.class === 'mnbad'),
   });
 }
 

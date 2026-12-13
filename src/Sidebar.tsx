@@ -34,6 +34,7 @@ import {
   type Folder,
   type Library,
 } from '@margin/library';
+import { UpdateCard } from './UpdateBar';
 import { Icon, Logo, Mark } from './Marks';
 import { store } from './library/store';
 import { keys } from './platform';
@@ -52,6 +53,12 @@ interface Props {
   onNewExercise: (folder: string | null) => void;
   openTrash: () => void;
   openSettings: () => void;
+  /** The error profile: every course (null), or one folder from its menu (M6). */
+  openMistakes: (folder: string | null) => void;
+  /** Export a folder or an exercise to PDF or LaTeX (M6). */
+  onExport: (id: string) => void;
+  /** Saves the open work and restarts into an installed update (the update card). */
+  restartForUpdate?: () => void;
   hide: () => void;
   /** Asks before moving an exercise to the Trash with unsaved changes, etc. */
   onTrash: (id: string) => void;
@@ -102,11 +109,15 @@ export function Sidebar({ searchBox, ...p }: Props) {
   const [menu, setMenu] = useState<Menu | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
-  /** Exercises selected with ⌘-click or ⇧-click (the open one counts when you ⌘-click another). */
+  /**
+   * Exercises and folders selected with ⌘-click, or exercises with ⇧-click (the open one counts
+   * when you ⌘-click another). Folders since M6.
+   */
   const [picked, setSelected] = useState<ReadonlySet<string>>(new Set());
   const anchor = useRef<string | null>(null);
-  // exercises that were trashed or deleted since are no longer selected
-  const selected: ReadonlySet<string> = new Set([...picked].filter((id) => lib.exercises.get(id)?.trashedAt === null));
+  // what was trashed or deleted since is no longer selected
+  const alive = (id: string) => (lib.exercises.get(id) ?? lib.folders.get(id))?.trashedAt === null;
+  const selected: ReadonlySet<string> = new Set([...picked].filter(alive));
   useEffect(() => {
     if (!picked.size) return;
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setSelected(new Set());
@@ -121,11 +132,14 @@ export function Sidebar({ searchBox, ...p }: Props) {
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && close();
     window.addEventListener('mousedown', close);
     window.addEventListener('blur', close);
+    window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('mousedown', close);
       window.removeEventListener('blur', close);
+      window.removeEventListener('keydown', onKey);
     };
   }, [menu]);
 
@@ -180,7 +194,7 @@ export function Sidebar({ searchBox, ...p }: Props) {
       if (p0 && dragging) {
         const t = targetAt(e.clientX, e.clientY);
         if (valid(p0.id, t)) {
-          const live = [...picked].filter((id) => lib.exercises.get(id)?.trashedAt === null);
+          const live = [...picked].filter((id) => (lib.exercises.get(id) ?? lib.folders.get(id))?.trashedAt === null);
           const many = live.includes(p0.id) && live.length > 1 ? live : [p0.id];
           for (const id of many) if (canMove(lib, id, t) && parentOf(id) !== t) void store.move(id, t);
           if (t) p.setOpen(t, true);
@@ -211,18 +225,20 @@ export function Sidebar({ searchBox, ...p }: Props) {
     });
   };
 
-  // the exercise rows in the order they are shown, for ⇧-click ranges
+  // the exercise rows in the order they are shown, for ⇧-click ranges; and every row, for the menu
   const order: string[] = [];
+  const rows: string[] = [];
+  /** ⌘-click: adds a row to the selection, or takes it out. */
+  const toggle = (id: string) => {
+    const next = new Set(selected.size ? selected : p.current && lib.exercises.has(p.current) && p.page === 'editor' ? [p.current] : []);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelected(next);
+    anchor.current = id;
+  };
   const click = (x: Exercise) => (e: React.MouseEvent) => {
     if (justDragged.current || editing === x.id) return;
-    if (e.metaKey || e.ctrlKey) {
-      const next = new Set(selected.size ? selected : p.current && lib.exercises.has(p.current) && p.page === 'editor' ? [p.current] : []);
-      if (next.has(x.id)) next.delete(x.id);
-      else next.add(x.id);
-      setSelected(next);
-      anchor.current = x.id;
-      return;
-    }
+    if (e.metaKey || e.ctrlKey) return toggle(x.id);
     if (e.shiftKey) {
       const from = order.indexOf(anchor.current ?? p.current ?? x.id);
       const to = order.indexOf(x.id);
@@ -239,6 +255,7 @@ export function Sidebar({ searchBox, ...p }: Props) {
   const renderExercise = (x: Exercise, depth: number, key = x.id) => {
     if (matches && !matches.has(x.id)) return null;
     order.push(x.id);
+    rows.push(x.id);
     const isSel = selected.has(x.id);
     return (
       <div
@@ -274,15 +291,22 @@ export function Sidebar({ searchBox, ...p }: Props) {
     if (shown && !shown.has(f.id)) return null;
     const open = isOpen(f.id);
     const kids = children(lib, f.id);
+    rows.push(f.id);
     return (
       <div key={f.id} role="group">
         <div
-          className={`tree-row folder ${dropTarget === f.id ? 'drop' : ''}`}
+          className={`tree-row folder ${dropTarget === f.id ? 'drop' : ''} ${selected.has(f.id) ? 'multi' : ''}`}
           style={{ paddingLeft: 10 + depth * 16 }}
           role="treeitem"
           aria-expanded={open}
+          aria-selected={selected.size ? selected.has(f.id) : undefined}
           tabIndex={0}
-          onClick={() => !justDragged.current && editing !== f.id && p.setOpen(f.id, !open)}
+          onClick={(e) => {
+            if (justDragged.current || editing === f.id) return;
+            if (e.metaKey || e.ctrlKey) return toggle(f.id);
+            setSelected(new Set());
+            p.setOpen(f.id, !open);
+          }}
           onKeyDown={(e) => e.key === 'Enter' && p.setOpen(f.id, !open)}
           onDoubleClick={() => setEditing(f.id)}
           onContextMenu={openMenu(f.id)}
@@ -315,7 +339,7 @@ export function Sidebar({ searchBox, ...p }: Props) {
   const menuIsFolder = menu ? lib.folders.has(menu.id) : false;
   // A right-click on one of several selected exercises acts on all of them.
   // (the rows are rendered above the menu, so `order` is complete when the menu reads it)
-  const many = () => (menu && selected.has(menu.id) && selected.size > 1 ? [...new Set(order)].filter((id) => selected.has(id)) : null);
+  const many = () => (menu && selected.has(menu.id) && selected.size > 1 ? [...new Set(rows)].filter((id) => selected.has(id)) : null);
   const flagged = [...lib.exercises.values()]
     .filter((x) => x.flagged && x.trashedAt === null)
     .sort((a, b) => titleOf(a).localeCompare(titleOf(b), undefined, { numeric: true }));
@@ -410,7 +434,13 @@ export function Sidebar({ searchBox, ...p }: Props) {
         )}
       </div>
 
+      {p.restartForUpdate && <UpdateCard restart={p.restartForUpdate} />}
+
       <div className="side-foot">
+        <button className={`side-link ${p.page === 'mistakes' ? 'on' : ''}`} onClick={() => p.openMistakes(null)}>
+          <Icon name="chart" />
+          <span>Mistakes</span>
+        </button>
         <button className={`side-link ${p.page === 'trash' ? 'on' : ''}`} onClick={p.openTrash}>
           <Icon name="trash" />
           <span>Trash</span>
@@ -426,7 +456,7 @@ export function Sidebar({ searchBox, ...p }: Props) {
         <div className="drag-ghost" style={{ left: ghost.x + 12, top: ghost.y + 8 }}>
           <Icon name={lib.folders.has(dragging) ? 'folder' : 'doc'} />
           {selected.has(dragging) && selected.size > 1
-            ? `${selected.size} exercises`
+            ? countText(lib, [...selected])
             : (lib.folders.get(dragging)?.name ?? titleOf(lib.exercises.get(dragging) ?? { title: '', createdAt: 0 }))}
         </div>
       )}
@@ -449,21 +479,23 @@ export function Sidebar({ searchBox, ...p }: Props) {
                 />
               ) : menuMany ? (
                 <>
-                  <div className="menu-title">{menuMany.length} exercises</div>
+                  <div className="menu-title">{countText(lib, menuMany)}</div>
                   <button role="menuitem" onClick={() => setMenu({ ...menu, moving: true })}>
                     Move to…
                   </button>
-                  <button
-                    role="menuitem"
-                    title="The others become parts a, b, c … of this exercise, in the order shown, and go to the Trash"
-                    onClick={() => {
-                      p.onCombine([menu.id, ...menuMany.filter((id) => id !== menu.id)]);
-                      setSelected(new Set());
-                      setMenu(null);
-                    }}
-                  >
-                    Combine as parts of “{titleOf(lib.exercises.get(menu.id) ?? { title: '', createdAt: 0 })}”
-                  </button>
+                  {menuMany.every((id) => lib.exercises.has(id)) && (
+                    <button
+                      role="menuitem"
+                      title="The others become parts a, b, c … of this exercise, in the order shown, and go to the Trash"
+                      onClick={() => {
+                        p.onCombine([menu.id, ...menuMany.filter((id) => id !== menu.id)]);
+                        setSelected(new Set());
+                        setMenu(null);
+                      }}
+                    >
+                      Combine as parts of “{titleOf(lib.exercises.get(menu.id) ?? { title: '', createdAt: 0 })}”
+                    </button>
+                  )}
                   <hr />
                   <button
                     role="menuitem"
@@ -488,6 +520,17 @@ export function Sidebar({ searchBox, ...p }: Props) {
                         New folder inside
                       </button>
                       <hr />
+                      <button role="menuitem" onClick={() => (p.openMistakes(menu.id), setMenu(null))}>
+                        Mistakes in this folder
+                      </button>
+                      <button
+                        role="menuitem"
+                        title="For a folder you test in: its exercises are not counted on the Mistakes page"
+                        onClick={() => (void store.setLeftOut(menu.id, !lib.folders.get(menu.id)?.leftOut), setMenu(null))}
+                      >
+                        {lib.folders.get(menu.id)?.leftOut ? 'Count in Mistakes again' : 'Leave out of Mistakes'}
+                      </button>
+                      <hr />
                     </>
                   )}
                   <button role="menuitem" onClick={() => (setEditing(menu.id), setMenu(null))}>
@@ -506,6 +549,9 @@ export function Sidebar({ searchBox, ...p }: Props) {
                       </button>
                     </>
                   )}
+                  <button role="menuitem" onClick={() => (p.onExport(menu.id), setMenu(null))}>
+                    Export…
+                  </button>
                   <hr />
                   <button role="menuitem" className="danger" onClick={() => (p.onTrash(menu.id), setMenu(null))}>
                     Move to Trash
@@ -517,6 +563,16 @@ export function Sidebar({ searchBox, ...p }: Props) {
         })()}
     </aside>
   );
+}
+
+/** "3 exercises", "2 folders and 1 exercise". */
+function countText(lib: Library, ids: readonly string[]): string {
+  const f = ids.filter((id) => lib.folders.has(id)).length;
+  const x = ids.length - f;
+  const part = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  if (!f) return part(x, 'exercise', 'exercises');
+  if (!x) return part(f, 'folder', 'folders');
+  return `${part(f, 'folder', 'folders')} and ${part(x, 'exercise', 'exercises')}`;
 }
 
 function MoveTargets({ lib, id, onPick }: { lib: Library; id: string; onPick: (target: string | null) => void }) {

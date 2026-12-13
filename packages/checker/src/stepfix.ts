@@ -20,7 +20,7 @@
 // term never does the step's work for the user: terms with an integral, a derivative, a limit or
 // a sum are only flipped, and a line that is one term is never replaced as a whole.
 
-import { ce, sym, tex, type Expr } from './engine';
+import { ce, num, symbolsOf, sym, tex, type Expr } from './engine';
 import type { Diagnosis } from './types';
 
 export interface Span {
@@ -151,6 +151,18 @@ function flipped(sp: Span): string {
 }
 const bare = (t: string) => t.trim().replace(/^\+\s*/, '');
 
+/**
+ * A term with its sign changed, for showing: only the sign is marked, since only the sign is
+ * wrong (\mathbin keeps the spacing of a + or − between terms). A first term that lost its minus
+ * has no sign left to mark: the term is marked.
+ */
+export function signShown(put: string, first: boolean): string {
+  const m = /^(\s*)([+-])/.exec(put);
+  if (!m) return `\\mnhl{${put}}`;
+  const sign = first ? `\\mnhl{${m[2]}}` : `\\mathbin{\\mnhl{${m[2]}}}`;
+  return `${m[1]}${sign}${put.slice(m[0].length)}`;
+}
+
 /** The smallest change to the line that makes the step right, or null when there is none. */
 /** What a replacement may not contain: something still to be worked out. */
 const UNSOLVED = /Integrate|"D"|Limit|Sum/;
@@ -179,14 +191,16 @@ export function stepFix(latex: string, ctx: FixContext): Fix | null {
     const put = flipped(sp);
     const candidate = join(latex, sp, put);
     if (tryIt(candidate)) {
-      return { latex: candidate, shown: join(latex, sp, `\\mnhl{${put}}`), kind: 'sign', term: bare(sp.text), expected: bare(put) };
+      return { latex: candidate, shown: join(latex, sp, signShown(put, sp.first)), kind: 'sign', term: bare(sp.text), expected: bare(put) };
     }
   }
   // 2) one term too many
   for (const sp of spans) {
     if (!sp.many || CALC.test(sp.text)) continue;
     const next = spans.find((o) => o.start === sp.end && o.many);
-    let candidate = join(latex, sp, '');
+    // the last term of an integrand carries the "dx": keep it
+    const dx = /\\int/.test(latex) ? (/(?:\\[,;!]|\s)*(?:\\mathrm\{d\}|\\differentialD|d)\s*[a-zA-Z]\s*$/.exec(sp.text)?.[0] ?? '') : '';
+    let candidate = join(latex, sp, dx);
     if (sp.first && next) candidate = latex.slice(0, sp.start) + next.text.replace(/^(\s*)\+\s*/, '$1') + latex.slice(next.end);
     if (tryIt(candidate)) return { latex: candidate, shown: candidate, kind: 'drop', term: bare(sp.text) };
   }
@@ -207,16 +221,36 @@ export function stepFix(latex: string, ctx: FixContext): Fix | null {
       if ((before.length || here.length) && before.join('\n') !== here.join('\n')) continue;
       const slope = sym(ce.box(['Subtract', withZ.subs({ zfix: 1 }).json, z0.json])).simplify();
       const z = sym(ce.box(['Divide', ['Subtract', ctx.target.json, z0.json], slope.json])).simplify();
-      const zt = tex(z);
+      const zt = simpleNumber(z) ?? tex(z);
       // one term for one term: a sum in its place would rewrite the line, not fix it
       if (!z.isValid || zt.length > 40 || z.operator === 'Add' || z.operator === 'Subtract' || unsolved(z) || /Error|zfix/.test(JSON.stringify(z.json))) continue;
       const put = zt.startsWith('-') || sp.first ? zt : `+${zt}`;
       const candidate = join(latex, sp, put);
       if (put.replace(/\s/g, '') === sp.text.replace(/\s/g, '')) continue;
-      if (tryIt(candidate)) return { latex: candidate, shown: join(latex, sp, `\\mnhl{${put}}`), kind: 'replace', term: bare(sp.text), expected: bare(put) };
+      // the "+" joining the term stays outside the mark: only the term changed (a sign fix marks its sign)
+      const shown = put.startsWith('+') ? `+\\mnhl{${put.slice(1)}}` : `\\mnhl{${put}}`;
+      if (tryIt(candidate)) return { latex: candidate, shown: join(latex, sp, shown), kind: 'replace', term: bare(sp.text), expected: bare(put) };
     } catch {
       continue;
     }
+  }
+  return null;
+}
+
+/**
+ * A number with no letters in it, as a whole number or a fraction with a small denominator, when
+ * it is one: the Compute Engine may give 64/9 as 7.111… (next to an integral it worked out by
+ * numbers) or 1 as -ln(1/2)/ln 2.
+ */
+export function simpleNumber(z: Expr): string | null {
+  if (symbolsOf(z).length || /Complex|ImaginaryUnit/.test(JSON.stringify(z.json))) return null;
+  const v = num(z);
+  if (!Number.isFinite(v) || Math.abs(v) > 1e6) return null;
+  for (let q = 1; q <= 12; q++) {
+    const p = Math.round(v * q);
+    if (Math.abs(v * q - p) > 1e-9 * Math.max(1, Math.abs(v * q))) continue;
+    if (q === 1) return String(p);
+    return p < 0 ? `-\\frac{${-p}}{${q}}` : `\\frac{${p}}{${q}}`;
   }
   return null;
 }

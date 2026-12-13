@@ -16,7 +16,7 @@
 
 [package]
 name = "margin"
-version = "0.6.0"
+version = "0.7.0"
 description = "Checks math solutions line by line, locally"
 license = "GPL-3.0-or-later"
 edition = "2021"

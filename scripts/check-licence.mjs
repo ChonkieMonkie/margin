@@ -27,12 +27,15 @@ const NOTICE = [
   '(at your option) any later version.',
 ];
 const SKIP = new Set(['node_modules', 'target', 'dist', 'gen', '.git', 'docs', '.claude', '.secrets', 'pnpm-lock.yaml']);
+// The Windows installer's page was written by TheBlueBurger and carries its own credit line.
+const SKIP_PATHS = new Set([join('installer', 'windows', 'ui')]);
 const missing = [];
 
 function walk(dir) {
   for (const name of readdirSync(dir)) {
     if (SKIP.has(name)) continue;
     const path = join(dir, name);
+    if (SKIP_PATHS.has(path)) continue;
     if (statSync(path).isDirectory()) walk(path);
     else if (EXT.has(extname(name)) && name !== 'Cargo.lock') {
       const head = readFileSync(path, 'utf8').split('\n').slice(0, 22).join('\n');

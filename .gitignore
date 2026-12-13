@@ -15,3 +15,8 @@ src-tauri/gen/
 *.p12
 *.pfx
 *.password
+# Windows installer build output (installer/windows/build.ps1)
+installer/windows/bin/
+installer/windows/Output/
+installer/windows/assets/LICENSE.txt
+installer/windows/assets/margin.ico

@@ -59,7 +59,10 @@ You type math directly, as in a math editor, or as LaTeX in the box under each l
 ## Your exercises
 
 - Folders for courses and chapters, and exercises with parts (a, b, c …), each checked on its own.
-- Autosave, with earlier versions kept. A Trash that you can restore from.
+- Autosave, with earlier versions kept. The history of an exercise shows every version and check, and any of them can be restored.
+- **Mistakes:** your most common mistakes, by kind and by step (a sign in integration by parts, a missing + C …), per course, with your own wrong lines next to the right ones.
+- Export an exercise or a folder to PDF or to a LaTeX file.
+- A Trash that you can restore from.
 - Bookmark an exercise to come back to it later.
 - Light and dark mode.
 
@@ -80,7 +83,7 @@ xattr -cr /Applications/Margin.app
 
 **Windows** (`x64-setup.exe`)
 
-Run the installer. If SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**.
+Run the installer. If SmartScreen says "Windows protected your PC", click **More info**, then **Run anyway**. It asks whether to install Margin only for you or for everyone on the computer. Copies installed by Margin 0.6.0 or earlier are taken over by the next update or install, in the same folder, and your exercises stay.
 
 **Linux**
 
@@ -102,7 +105,6 @@ With AI explanations off (the default), or with a local server or the built-in m
 
 ## Coming next
 
-- A history of your checks and a profile of your most common mistakes.
 - Units and dimensions checked in every step of a physics solution.
 - Plots of the functions in an exercise, in a side panel.
 
@@ -125,6 +127,10 @@ The repository:
 - `src-tauri`: the desktop app ([Tauri 2](https://tauri.app), Rust): storage in SQLite, and updates.
 
 A correct solution that Margin flags is the most useful bug report of all: please include the lines.
+
+## Credits
+
+The Windows installer is made with [SetupBuilder](https://github.com/TheBlueBurger/win-installer) by [TheBlueBurger](https://github.com/TheBlueBurger) (MIT license), who also wrote Margin's installer and uninstaller.
 
 ## License
 

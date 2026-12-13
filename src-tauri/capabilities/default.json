@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The main window. It may set its own light or dark title bar, close itself after asking to save, check for and install updates, restart after an update, and open a file picker for the user's own model file.",
+  "description": "The main window. It may set its own light or dark title bar, close itself after asking to save, check for and install updates, restart after an update, open a file picker for the user's own model file, and a save dialog for exporting to LaTeX.",
   "windows": [
     "main"
   ],
@@ -11,6 +11,7 @@
     "core:window:allow-destroy",
     "updater:default",
     "process:allow-restart",
-    "dialog:allow-open"
+    "dialog:allow-open",
+    "dialog:allow-save"
   ]
 }

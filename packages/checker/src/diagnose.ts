@@ -26,6 +26,7 @@ import {
   constantRatio,
   opsOf,
   symbolOf,
+  symbolsOf,
   fmt,
   identical,
   num,
@@ -96,7 +97,14 @@ function matrixDiagnosis(a: Expr, b: Expr): Diagnosis | null {
 }
 
 function short(e: Expr): string {
-  return tex(e.simplify());
+  const t = tex(e.simplify());
+  // a number the Compute Engine could only work out as a decimal (next to an integral it could
+  // not do exactly): four decimals are enough to compare with, twenty are noise
+  if (/\d\.\d{5,}|\d\.\d{3}\\,\d/.test(t) && !symbolsOf(e).length) {
+    const v = num(e);
+    if (Number.isFinite(v)) return fmt(v);
+  }
+  return t;
 }
 
 /** The general rules for "these two expressions should be equal but are not". */

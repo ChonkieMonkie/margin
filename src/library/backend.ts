@@ -23,10 +23,15 @@ import type { DraftRow, LibEvent, NewEvent } from '@margin/library';
 export interface Version {
   exercise: string;
   at: number;
-  reason: 'check' | 'switch' | 'close' | 'pause' | 'save';
+  reason: 'check' | 'switch' | 'close' | 'pause' | 'save' | 'restore';
   title: string;
   lines: string;
   status: string;
+}
+
+/** A saved version as read back, with its id. */
+export interface StoredVersion extends Version {
+  id: number;
 }
 
 export interface Loaded {
@@ -43,7 +48,11 @@ export interface Backend {
   append(at: number, e: NewEvent): Promise<LibEvent>;
   putDraft(d: DraftRow): Promise<void>;
   addVersion(v: Version): Promise<void>;
+  /** The saved versions of one exercise, or of all, oldest first. */
+  versions(exercise?: string): Promise<StoredVersion[]>;
   purge(subjects: string[]): Promise<void>;
+  /** Deletes every version except the newest of each exercise; how many were deleted. */
+  clearHistory(): Promise<number>;
   reveal(): Promise<void>;
 }
 
@@ -60,7 +69,9 @@ const tauriBackend: Backend = {
   append: (at, e) => call<LibEvent>('library_append', { at, kind: e.kind, subject: e.subject, data: e.data }),
   putDraft: (draft) => call('library_put_draft', { draft }),
   addVersion: (version) => call('library_add_version', { version }),
+  versions: (exercise) => call<StoredVersion[]>('library_versions', { exercise: exercise ?? null }),
   purge: (subjects) => call('library_purge', { subjects }),
+  clearHistory: () => call<number>('library_clear_history'),
   reveal: () => call('library_reveal'),
 };
 
@@ -107,6 +118,12 @@ const previewBackend: Backend = {
     d.versions.push(v);
     writePreview(d);
   },
+  async versions(exercise) {
+    return readPreview()
+      .versions.map((v, i) => ({ ...v, id: i + 1 }))
+      .filter((v) => exercise === undefined || v.exercise === exercise)
+      .sort((a, b) => a.at - b.at || a.id - b.id);
+  },
   async purge(subjects) {
     const d = readPreview();
     const s = new Set(subjects);
@@ -114,6 +131,16 @@ const previewBackend: Backend = {
     for (const id of subjects) delete d.drafts[id];
     d.versions = d.versions.filter((v) => !s.has(v.exercise));
     writePreview(d);
+  },
+  async clearHistory() {
+    const d = readPreview();
+    const newest = new Map<string, number>();
+    d.versions.forEach((v, i) => newest.set(v.exercise, i));
+    const keep = new Set(newest.values());
+    const n = d.versions.length - keep.size;
+    d.versions = d.versions.filter((_, i) => keep.has(i));
+    writePreview(d);
+    return n;
   },
   async reveal() {},
 };

@@ -15,38 +15,94 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import { useState } from 'react';
-import { dismissUpdate, installUpdate, useUpdates } from './updates';
+import { installUpdate, useUpdates } from './updates';
+
+/** Opens the release's notes on GitHub in the browser. */
+async function openNotes(version: string) {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('open_release_notes', { version }).catch(() => {});
+}
+
+/** Downloads and installs, then restarts at once (`restart` saves the open work first). */
+async function updateAndRestart(restart: () => void) {
+  if (await installUpdate()) restart();
+}
+
+const DownloadIcon = () => (
+  <svg viewBox="0 0 20 20" aria-hidden="true" className="update-icon">
+    <path d="M10 3v10M5.5 9l4.5 4.5L14.5 9M4 16.5h12" />
+  </svg>
+);
 
 /**
- * A quiet bar under the top bar when a new version is out. Nothing happens until the user
- * presses Install, and the app never restarts on its own: "Restart now" saves first.
+ * The update card at the bottom of the sidebar (as in the user's other app): hard to miss, and
+ * nothing happens until the user presses "Update and restart". The work is saved before the
+ * restart.
  */
-export function UpdateBar({ restart }: { restart: () => void }) {
-  const { state, dismissed } = useUpdates();
-  const [notes, setNotes] = useState(false);
+export function UpdateCard({ restart }: { restart: () => void }) {
+  const { state } = useUpdates();
+  if (state.kind === 'available' || state.kind === 'ready') {
+    return (
+      <div className="update-card" role="status">
+        <div className="update-head">
+          <DownloadIcon />
+          <strong>Update ready</strong>
+          <span className="update-version">{state.version}</span>
+        </div>
+        <button className="update-button" onClick={() => (state.kind === 'ready' ? restart() : void updateAndRestart(restart))}>
+          Update and restart
+        </button>
+        <button className="link" onClick={() => void openNotes(state.version)}>
+          What’s new
+        </button>
+      </div>
+    );
+  }
+  if (state.kind === 'downloading') {
+    return (
+      <div className="update-card" role="status">
+        <div className="update-head">
+          <DownloadIcon />
+          <strong>Downloading…{state.percent !== null ? ` ${state.percent} %` : ''}</strong>
+        </div>
+        <div className="update-card-bar" aria-hidden="true">
+          <span style={{ width: `${state.percent ?? 8}%` }} />
+        </div>
+        <p className="update-note">Margin restarts by itself when it is done. Your work is saved first.</p>
+      </div>
+    );
+  }
+  return null;
+}
 
-  if (state.kind === 'available' && state.version !== dismissed) {
+/** The same, as a thin bar under the top bar, for when the sidebar is hidden. */
+export function UpdateBar({ restart }: { restart: () => void }) {
+  const { state } = useUpdates();
+  const [busy, setBusy] = useState(false);
+  if (state.kind === 'available' || state.kind === 'ready') {
     return (
       <div className="update-bar" role="status">
         <div className="update-row">
           <span className="update-dot" aria-hidden="true" />
           <span className="update-text">
-            <b>Margin {state.version}</b> is available.
+            <b>Margin {state.version}</b> is ready to install.
           </span>
-          {state.notes && (
-            <button className="link" onClick={() => setNotes(!notes)} aria-expanded={notes}>
-              {notes ? 'Hide what’s new' : 'What’s new'}
-            </button>
-          )}
-          <span className="update-gap" />
-          <button className="quiet small" onClick={dismissUpdate}>
-            Later
+          <button className="link" onClick={() => void openNotes(state.version)}>
+            What’s new
           </button>
-          <button className="primary small" onClick={() => void installUpdate()}>
-            Install
+          <span className="update-gap" />
+          <button
+            className="primary small"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              if (state.kind === 'ready') restart();
+              else void updateAndRestart(restart);
+            }}
+          >
+            Update and restart
           </button>
         </div>
-        {notes && <div className="update-notes">{state.notes}</div>}
       </div>
     );
   }
@@ -60,22 +116,6 @@ export function UpdateBar({ restart }: { restart: () => void }) {
           <span className="update-progress" aria-hidden="true">
             <span style={{ width: `${state.percent ?? 30}%` }} />
           </span>
-        </div>
-      </div>
-    );
-  }
-  if (state.kind === 'ready') {
-    return (
-      <div className="update-bar" role="status">
-        <div className="update-row">
-          <span className="update-dot" aria-hidden="true" />
-          <span className="update-text">
-            <b>Margin {state.version}</b> is installed. Restart to start using it; your work is saved first.
-          </span>
-          <span className="update-gap" />
-          <button className="primary small" onClick={restart}>
-            Restart now
-          </button>
         </div>
       </div>
     );

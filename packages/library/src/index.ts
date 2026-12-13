@@ -47,6 +47,8 @@ export interface Folder {
   parent: string | null;
   createdAt: number;
   trashedAt: number | null;
+  /** Left out of the error profile ("Mistakes"), with what is inside it (M6). */
+  leftOut: boolean;
 }
 
 export interface Exercise {
@@ -70,6 +72,8 @@ export interface Library {
   exercises: Map<string, Exercise>;
   /** Set once the library has been created (and the old draft imported). */
   created: boolean;
+  /** The Mistakes page counts only checks from this time on, after "Reset Mistakes" (M6). */
+  mistakesSince: number | null;
 }
 
 /** The kinds of event, with their data. */
@@ -78,6 +82,9 @@ export type EventData =
   | { kind: 'folder.create'; name: string; parent: string | null }
   | { kind: 'folder.rename'; name: string }
   | { kind: 'folder.move'; parent: string | null }
+  | { kind: 'folder.mistakes'; leftOut: boolean }
+  /** Settings, "Reset Mistakes": count from now on. `undo` counts every check again. Subject "library". */
+  | { kind: 'mistakes.reset'; undo?: boolean }
   | { kind: 'exercise.create'; title: string; folder: string | null }
   | { kind: 'exercise.move'; folder: string | null }
   | { kind: 'exercise.flag' }
@@ -125,7 +132,7 @@ export function parseLines(json: string): string[] {
  * data written by a newer version still loads.
  */
 export function fold(events: readonly LibEvent[], drafts: readonly DraftRow[] = []): Library {
-  const lib: Library = { folders: new Map(), exercises: new Map(), created: false };
+  const lib: Library = { folders: new Map(), exercises: new Map(), created: false, mistakesSince: null };
   for (const e of events) {
     const d = parse(e.data);
     const folder = lib.folders.get(e.subject);
@@ -135,13 +142,19 @@ export function fold(events: readonly LibEvent[], drafts: readonly DraftRow[] = 
         lib.created = true;
         break;
       case 'folder.create':
-        lib.folders.set(e.subject, { id: e.subject, name: str(d.name, 'Folder'), parent: strOrNull(d.parent), createdAt: e.at, trashedAt: null });
+        lib.folders.set(e.subject, { id: e.subject, name: str(d.name, 'Folder'), parent: strOrNull(d.parent), createdAt: e.at, trashedAt: null, leftOut: false });
         break;
       case 'folder.rename':
         if (folder) folder.name = str(d.name, folder.name);
         break;
       case 'folder.move':
         if (folder) folder.parent = strOrNull(d.parent);
+        break;
+      case 'folder.mistakes':
+        if (folder) folder.leftOut = d.leftOut === true;
+        break;
+      case 'mistakes.reset':
+        lib.mistakesSince = d.undo === true ? null : e.at;
         break;
       case 'exercise.create':
         lib.exercises.set(e.subject, {
@@ -224,6 +237,22 @@ export function isLive(lib: Library, id: string): boolean {
   if (!item || item.trashedAt !== null) return false;
   const parent = 'parent' in item ? item.parent : item.folder;
   return folderPath(lib, parent).every((f) => f.trashedAt === null);
+}
+
+/**
+ * The exercises the error profile counts: live ones in this folder and the folders inside it
+ * (null: everywhere), except those in a folder that is left out of Mistakes (M6).
+ */
+export function mistakeScope(lib: Library, folder: string | null): Set<string> {
+  const out = new Set<string>();
+  for (const x of lib.exercises.values()) {
+    if (!isLive(lib, x.id)) continue;
+    const path = folderPath(lib, x.folder);
+    if (path.some((f) => f.leftOut)) continue;
+    if (folder !== null && !path.some((f) => f.id === folder)) continue;
+    out.add(x.id);
+  }
+  return out;
 }
 
 const natural = (a: string, b: string) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });

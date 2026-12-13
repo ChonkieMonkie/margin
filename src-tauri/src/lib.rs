@@ -21,7 +21,7 @@ mod ai;
 mod builtin;
 mod library;
 
-use library::{Draft, Event, Legacy, Library, Loaded, Version};
+use library::{Draft, Event, Legacy, Library, Loaded, StoredVersion, Version};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::ipc::Channel;
@@ -79,8 +79,24 @@ fn library_add_version(store: State<Store>, version: Version) -> Res<()> {
 }
 
 #[tauri::command]
+fn library_versions(store: State<Store>, exercise: Option<String>) -> Res<Vec<StoredVersion>> {
+    store
+        .lib
+        .lock()
+        .map_err(err)?
+        .versions(exercise.as_deref())
+        .map_err(err)
+}
+
+#[tauri::command]
 fn library_purge(store: State<Store>, subjects: Vec<String>) -> Res<()> {
     store.lib.lock().map_err(err)?.purge(&subjects).map_err(err)
+}
+
+/// Settings, "Clear history": deletes every version except the newest of each exercise.
+#[tauri::command]
+fn library_clear_history(store: State<Store>) -> Res<usize> {
+    store.lib.lock().map_err(err)?.clear_history().map_err(err)
 }
 
 /// Shows the library file in Finder (or the file manager).
@@ -195,6 +211,44 @@ async fn builtin_delete(app: AppHandle, model: Option<String>) -> Res<()> {
     blocking(move || builtin::delete(&data, model.as_deref())).await
 }
 
+/// Prints the page (export to PDF, M6): the system's print window, where "Save as PDF" is.
+#[tauri::command]
+fn print_page(window: tauri::WebviewWindow) -> Res<()> {
+    window.print().map_err(err)
+}
+
+/// Writes an exported .tex file where the user chose in the save dialog. Only .tex files.
+#[tauri::command]
+fn save_tex(path: String, contents: String) -> Res<()> {
+    let p = std::path::Path::new(&path);
+    if !p.is_absolute()
+        || p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("tex"))
+            != Some(true)
+    {
+        return Err("Only a .tex file can be saved here.".into());
+    }
+    std::fs::write(p, contents).map_err(err)
+}
+
+/// Opens the notes of a release on GitHub in the browser (the update card's "What's new").
+/// Only this one address is ever opened, with a version made of digits and dots.
+#[tauri::command]
+fn open_release_notes(version: String) -> Res<()> {
+    if version.is_empty() || !version.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return Err("Not a version number.".into());
+    }
+    let url = format!("https://github.com/ChonkieMonkie/margin/releases/tag/v{version}");
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(&url).spawn();
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("explorer").arg(&url).spawn();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let r = std::process::Command::new("xdg-open").arg(&url).spawn();
+    r.map(|_| ()).map_err(err)
+}
+
 #[tauri::command]
 fn legacy_storage(app: AppHandle) -> Legacy {
     let (Ok(home), Ok(cache)) = (app.path().home_dir(), app.path().app_cache_dir()) else {
@@ -234,7 +288,9 @@ pub fn run() {
             library_append,
             library_put_draft,
             library_add_version,
+            library_versions,
             library_purge,
+            library_clear_history,
             library_reveal,
             legacy_storage,
             ai_key_save,
@@ -245,7 +301,10 @@ pub fn run() {
             builtin_status,
             builtin_download,
             builtin_cancel,
-            builtin_delete
+            builtin_delete,
+            open_release_notes,
+            print_page,
+            save_tex
         ])
         .build(tauri::generate_context!())
         .expect("error while starting the Margin app")

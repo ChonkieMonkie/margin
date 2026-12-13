@@ -15,8 +15,9 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Builds installers for Windows, macOS (Apple Silicon and Intel) and Linux when a version tag
-# (v1.2.3) is pushed, and uploads them with the updater manifest (latest.json) to a draft
-# GitHub release. Publishing the draft rolls the update out to every installed app.
+# (v1.2.3) is pushed and uploads them to a draft GitHub release. When all are done, one last job
+# writes the updater manifest (latest.json). Publishing the draft rolls the update out to every
+# installed app. The Windows installer is made with TheBlueBurger's SetupBuilder, built from source.
 name: Release
 
 on:
@@ -45,10 +46,6 @@ jobs:
           - name: Linux
             # The oldest supported Ubuntu keeps the AppImage working on older distributions.
             platform: ubuntu-22.04
-            target: ""
-            args: ""
-          - name: Windows
-            platform: windows-latest
             target: ""
             args: ""
     runs-on: ${{ matrix.platform }}
@@ -114,7 +111,9 @@ jobs:
           releaseBody: Download the installer for your system below. The builds are not signed by Apple or Microsoft, so see the README for the first-install steps.
           releaseDraft: true
           prerelease: false
-          includeUpdaterJson: true
+          # latest.json is written once, by the last job: four jobs editing it at the same time
+          # lost entries (v0.6.0)
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       # Stops the release if a Mac build came out ad-hoc signed, before the draft is published.
@@ -126,3 +125,78 @@ jobs:
           requirement="$(codesign -d -r- "$app" 2>&1)"
           echo "$requirement"
           echo "$requirement" | grep -q 'identifier "app.margin.desktop" and certificate leaf'
+
+  # Windows: Margin without Tauri's installers, packed by SetupBuilder
+  # (https://github.com/TheBlueBurger/win-installer, MIT), with the page and project in
+  # installer/windows. After the other builds, so the draft release exists.
+  windows:
+    name: Release for Windows
+    needs: release
+    runs-on: windows-latest
+    env:
+      # SetupBuilder v2.8.1, pinned to its commit and built from source
+      SETUPBUILDER_COMMIT: c3aca1a5f83a78884422461b01542e639f08538c
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: pnpm/action-setup@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Build Margin
+        run: pnpm tauri build --no-bundle
+
+      - name: Build SetupBuilder
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'win-installer'
+          git init --quiet $dir
+          git -C $dir fetch --quiet --depth 1 https://github.com/TheBlueBurger/win-installer.git $env:SETUPBUILDER_COMMIT
+          git -C $dir checkout --quiet FETCH_HEAD
+          cmd /c "$dir\build.cmd"
+          if ($LASTEXITCODE) { throw "Building SetupBuilder failed ($LASTEXITCODE)" }
+
+      - name: Build the installer
+        shell: pwsh
+        run: .\installer\windows\build.ps1 -Exe src-tauri\target\release\margin.exe -SetupBuilder (Join-Path $env:RUNNER_TEMP 'win-installer\SetupBuilderCmd.exe')
+
+      - name: Sign it for the updater and upload it
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $setup = (Get-ChildItem installer\windows\Output\Margin_*_x64-setup.exe | Select-Object -First 1).FullName
+          if (-not $setup) { throw 'No setup.exe was built.' }
+          pnpm tauri signer sign $setup
+          if ($LASTEXITCODE) { throw "Signing failed ($LASTEXITCODE)" }
+          gh release upload $env:GITHUB_REF_NAME $setup "$setup.sig" --clobber
+          if ($LASTEXITCODE) { throw "Uploading failed ($LASTEXITCODE)" }
+
+  manifest:
+    name: Updater manifest (latest.json)
+    needs: [release, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+
+      - name: Write latest.json from the uploaded update files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release-manifest.mjs "$GITHUB_REF_NAME"

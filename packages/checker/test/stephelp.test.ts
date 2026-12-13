@@ -45,7 +45,8 @@ describe('help that fits the step', () => {
     expect(r.status).toBe('error');
     expect(r.issues[0].diagnosis).toEqual({ kind: 'sign', term: '-2\\ln 2', expected: '2\\ln 2' });
     expect(r.issues[0].correct).toBe('\\frac{\\ln 4+\\ln 8-\\ln 2-\\ln 6-2\\ln 3+2\\ln 2}{2}');
-    expect(r.issues[0].correctShown).toContain('\\mnhl{+2\\ln 2}');
+    // only the sign is wrong, so only the sign is marked
+    expect(r.issues[0].correctShown).toContain('\\mathbin{\\mnhl{+}}2\\ln 2');
     expect(r.issues[0].step?.kind).toBe('bracket');
     expect(r.issues[0].hint).toContain('minus in front of a bracket');
   });

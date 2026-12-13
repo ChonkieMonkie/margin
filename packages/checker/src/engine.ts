@@ -20,7 +20,7 @@
 
 import { ComputeEngine, isFunction, isSymbol } from '@cortex-js/compute-engine';
 import type { Expression, ExpressionInput } from '@cortex-js/compute-engine';
-import { fastFunction } from './fastnum';
+import { fastComplexFunction, fastFunction } from './fastnum';
 import { dimsOf, dimsText, hasUnits, SI_ONES, UNIT_SYMBOLS, UNIT_VALUES, unitsForDisplay } from './units';
 
 export type Expr = Expression;
@@ -108,6 +108,14 @@ function quad(f: Expr, v: string, a: number, b: number, n: number): [number, num
 
 const checkedIntegrals = new Map<string, unknown>();
 
+// The Compute Engine's symbolic value of one integral (its MathJSON as the key). Working out an
+// integral can take tens of milliseconds, and each one was worked out three times per check.
+const integralValues = new Map<string, unknown>();
+function integralValue(key: string, k: unknown): unknown {
+  if (!integralValues.has(key)) integralValues.set(key, ce.box(k as Parameters<typeof ce.box>[0]).evaluate().json);
+  return integralValues.get(key);
+}
+
 /**
  * Compute Engine's symbolic integration can be wrong (with i in the integrand it gave 0 for
  * ∫_0^π sin²x written with e^{ix}). A definite integral with number limits and no other letters is
@@ -141,9 +149,11 @@ function withCheckedIntegrals(e: Expr): Expr {
         const scale = 1 + Math.abs(fine[0]) + Math.abs(fine[1]);
         const stable = fine.every(Number.isFinite) && Math.abs(coarse[0] - fine[0]) + Math.abs(coarse[1] - fine[1]) < 1e-9 * scale;
         if (stable) {
-          const s = numAt(ce.box(k as unknown as Parameters<typeof ce.box>[0]).evaluate(), {}, true);
+          const value = integralValue(key, k);
+          const s = numAt(ce.box(value as Parameters<typeof ce.box>[0]), {}, true);
           const agree = s.length === 2 && Math.abs(s[0] - fine[0]) + Math.abs(s[1] - fine[1]) < 1e-7 * scale;
-          if (!agree) out = Math.abs(fine[1]) < 1e-12 * scale ? fine[0] : ['Complex', fine[0], fine[1]];
+          // agreeing: the Compute Engine's value, so it is not worked out again below
+          out = agree ? value : Math.abs(fine[1]) < 1e-12 * scale ? fine[0] : ['Complex', fine[0], fine[1]];
         }
       }
     } catch {
@@ -181,7 +191,7 @@ function withSimplerIntegrands(e: Expr): Expr {
     }
     let out: unknown = k;
     try {
-      if (hasIntegrate(ce.box(k as unknown as Parameters<typeof ce.box>[0]).evaluate().json)) {
+      if (hasIntegrate(integralValue(key, k))) {
         const v = k[1][2] as string;
         const block = Array.isArray(k[1][1]) && k[1][1][0] === 'Block' && k[1][1].length === 2;
         const body = ce.box((block ? k[1][1][1] : k[1][1]) as Parameters<typeof ce.box>[0]);
@@ -284,10 +294,35 @@ function fastOf(e: Expr) {
   return f;
 }
 /** For tests: compare every fast number with the Compute Engine's. */
-export const fastShadow = { on: false, checked: 0, mismatches: [] as string[] };
+export const fastShadow = { on: false, checked: 0, complex: 0, mismatches: [] as string[] };
+
+const fastComplexCache = new WeakMap<Expr, ReturnType<typeof fastComplexFunction>>();
+function fastComplexOf(e: Expr) {
+  let f = fastComplexCache.get(e);
+  if (f === undefined) {
+    f = fastComplexFunction(e.json, UNIT_VALUES);
+    fastComplexCache.set(e, f);
+  }
+  return f;
+}
 
 export function numAt(e: Expr, pt: Record<string, number>, complex = false): number[] {
   const fast = fastOf(e);
+  // with i in it (integrands written with e^{ix}): complex fast numbers, when asked for
+  const fc = complex && !fast ? fastComplexOf(e) : null;
+  if (fc) {
+    const [re, im] = fc(pt);
+    if (Number.isFinite(re) && Number.isFinite(im) && Math.hypot(re, im) < 1e7) {
+      if (!fastShadow.on) return [re, im];
+      const slow = slowNumAt(e, pt, true);
+      fastShadow.checked++;
+      fastShadow.complex++;
+      const scale = 1 + Math.hypot(re, im);
+      const ok = slow.length === 2 && Math.abs(slow[0] - re) + Math.abs(slow[1] - im) <= 1e-9 * scale;
+      if (!ok) fastShadow.mismatches.push(`${JSON.stringify(e.json)} at ${JSON.stringify(pt)}: fast ${re},${im}, slow ${slow.join(',')}`);
+      return slow;
+    }
+  }
   if (fast) {
     const v = fast(pt);
     // huge values (near a pole) are left to the Compute Engine: there rounding decides the digits.

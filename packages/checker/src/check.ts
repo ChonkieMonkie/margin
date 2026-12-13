@@ -324,6 +324,52 @@ function checked(ctx: FixContext, latex: string, shown: string, term: string, di
  * with their u and v, an antiderivative with the wrong term fixed). Every candidate is checked.
  */
 function fixFor(A: Segment, B: Segment, subs: SubstitutionMap, defs: SubstitutionMap, upToConstant: boolean, d: Diagnosis | undefined, varHint?: string): Fix | null {
+  const f = anyFix(A, B, subs, defs, upToConstant, d, varHint);
+  if (!f || !plausible(f.latex, B.latex)) return null;
+  // the integrand changed: a fix must give the right integrand, not only the right number
+  // (∫_0^π of something else can have the same value)
+  if (d?.kind === 'integrand-changed' && !f.diagnosis) {
+    try {
+      const v = fixContext(A, subs, defs, upToConstant, varHint).value(f.latex);
+      const g = v && oneIntegrand(v.json);
+      if (!g || identical(g, ce.parse(d.expected)) !== true) return null;
+    } catch {
+      return null;
+    }
+  }
+  return f;
+}
+
+/**
+ * Is a correct step worth showing? Not with a long decimal the user did not write (the Compute
+ * Engine's number for something it could not do exactly), not with functions the line never had
+ * (floor brackets), and not with a minus sign put into a limit of an integral.
+ */
+export function plausible(correct: string, written: string): boolean {
+  if (/\d\.\d{5,}|\d\.\d{3}\\,\d/.test(correct) && !/\d\.\d/.test(written)) return false;
+  if (/\\(lbrack|rbrack|lfloor|rfloor|lceil|rceil|operatorname)|zfix|Error/.test(correct)) return false;
+  const limits = (t: string) => (t.match(/\\int_[^\\]*?\^(\{[^}]*\}|\\?[a-zA-Z0-9]+)/g) ?? []).map((m) => m.replace(/[\s{}]/g, ''));
+  // a sign put into a limit (∫_0^{-π}): right in value, never the step the user meant
+  const b = limits(written);
+  return !limits(correct).some((a, i) => b[i] !== undefined && a !== b[i] && a.replace(/([_^])-/g, '$1') === b[i]);
+}
+
+/** The integrand of the one integral in an expression (MathJSON), or null. */
+function oneIntegrand(json: unknown): Expr | null {
+  const found: unknown[][] = [];
+  const walk = (j: unknown) => {
+    if (!Array.isArray(j)) return;
+    if (j[0] === 'Integrate') found.push(j);
+    else j.slice(1).forEach(walk);
+  };
+  walk(json);
+  const f = found.length === 1 ? found[0][1] : null;
+  if (!Array.isArray(f) || f[0] !== 'Function') return null;
+  const body = Array.isArray(f[1]) && f[1][0] === 'Block' && f[1].length === 2 ? f[1][1] : f[1];
+  return ce.box(body as Parameters<typeof ce.box>[0]);
+}
+
+function anyFix(A: Segment, B: Segment, subs: SubstitutionMap, defs: SubstitutionMap, upToConstant: boolean, d: Diagnosis | undefined, varHint?: string): Fix | null {
   if (!B.readable || B.approx || hasPM(A.value)) return null;
   try {
     const ctx = fixContext(A, subs, defs, upToConstant, varHint);
@@ -1012,7 +1058,7 @@ function checkInScope(lines: string[], context: number): LineResult[] {
         } else if (issues[before]) {
           // No step-shaped correction: give the value only where it does not skip the step's work.
           const right = conv?.kind === 'unit-conversion' ? conv.expected : valueStepAllowed(dA, dB) ? correctSide(dA, subs, plusC) : null;
-          if (right) issues[before].correct = right;
+          if (right && plausible(right, dB.latex)) issues[before].correct = right;
         }
       } else if (id === null) {
         // The integrals cannot be worked out (one may diverge), but a substitution can still be

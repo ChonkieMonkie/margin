@@ -17,7 +17,8 @@
 // Updates from inside the app (M4). The Tauri updater reads latest.json from the newest GitHub
 // release, checks its signature against the public key in tauri.conf.json, and installs it.
 // Nothing the user writes is sent: the check is a plain download of that file.
-// The state is shared by the update bar and Settings → Updates.
+// The state is shared by the update card in the sidebar (or the bar when the sidebar is hidden)
+// and Settings → Updates.
 
 import { useSyncExternalStore } from 'react';
 import { inApp } from './library/backend';
@@ -38,8 +39,6 @@ type Update = Awaited<ReturnType<typeof import('@tauri-apps/plugin-updater').che
 
 let state: UpdateState = { kind: 'idle' };
 let pending: Update = null;
-/** The version the user said "Later" to: the bar stays away until a newer one comes. */
-let dismissed = '';
 const listeners = new Set<() => void>();
 
 function set(next: UpdateState) {
@@ -52,9 +51,8 @@ const subscribe = (l: () => void) => {
   return () => listeners.delete(l);
 };
 
-export function useUpdates(): { state: UpdateState; dismissed: string } {
-  const s = useSyncExternalStore(subscribe, () => state);
-  return { state: s, dismissed };
+export function useUpdates(): { state: UpdateState } {
+  return { state: useSyncExternalStore(subscribe, () => state) };
 }
 
 export const updatesSupported = () => inApp();
@@ -74,10 +72,10 @@ export async function checkForUpdate(): Promise<void> {
   }
 }
 
-/** Downloads and installs the update. The app keeps running until the user restarts it. */
-export async function installUpdate(): Promise<void> {
+/** Downloads and installs the update; true when it is installed. The app keeps running until it restarts. */
+export async function installUpdate(): Promise<boolean> {
   const u = pending;
-  if (!u || state.kind !== 'available') return;
+  if (!u || state.kind !== 'available') return false;
   const version = u.version;
   let total = 0;
   let got = 0;
@@ -91,14 +89,11 @@ export async function installUpdate(): Promise<void> {
       }
     });
     set({ kind: 'ready', version });
+    return true;
   } catch (e) {
     set({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+    return false;
   }
-}
-
-export function dismissUpdate(): void {
-  if (state.kind === 'available') dismissed = state.version;
-  set({ ...state });
 }
 
 export async function restartApp(): Promise<void> {
@@ -110,4 +105,10 @@ export async function appVersion(): Promise<string> {
   if (!inApp()) return '';
   const { getVersion } = await import('@tauri-apps/api/app');
   return getVersion();
+}
+
+/** Development only: shows the update card in the browser preview (`previewUpdate('9.9.9')`). */
+export function previewUpdate(version: string, kind: 'available' | 'downloading' = 'available'): void {
+  if (!import.meta.env.DEV) return;
+  set(kind === 'available' ? { kind, version, notes: '' } : { kind, version, percent: 42 });
 }

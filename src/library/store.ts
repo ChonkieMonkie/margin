@@ -40,7 +40,7 @@ import {
   type Snapshot,
   versionDue,
 } from '@margin/library';
-import { backend, type Version } from './backend';
+import { backend, type StoredVersion, type Version } from './backend';
 import { OLD_DRAFT_KEY } from '../draft';
 
 export type SaveState = 'saved' | 'saving' | 'unsaved';
@@ -266,11 +266,36 @@ class LibraryStore {
     const snap: Snapshot = { title: d.title, lines: JSON.parse(d.lines) as string[], status: d.status };
     const at = Date.now();
     if (!versionDue(reason, this.lastVersion.get(id), this.lastVersionAt.get(id), snap, at)) return;
+    await this.addVersion(id, reason, d, snap, at);
+  }
+
+  private async addVersion(id: string, reason: Version['reason'], d: DraftRow, snap: Snapshot, at: number) {
     this.lastVersion.set(id, snap);
     this.lastVersionAt.set(id, at);
     this.versions++;
     this.bytes += d.lines.length + d.title.length;
     await this.write(() => backend.addVersion({ exercise: id, at, reason, title: d.title, lines: d.lines, status: d.status }));
+  }
+
+  /**
+   * Makes an old version the current text again (M6, not the Trash's restore). The text it replaces is kept as a version
+   * first, and the old one is added as a new version, so nothing is lost or rewritten.
+   */
+  async restoreVersion(id: string, v: { title: string; lines: string[]; status: string }) {
+    clearTimeout(this.pauseTimers.get(id));
+    this.pauseTimers.delete(id);
+    await this.flush(id);
+    // The text now is kept unless it is the newest version already. (The library's memory of
+    // the last version starts from the saved text at start, so keepVersion would skip it.)
+    const d = this.saved.get(id);
+    if (d) {
+      const last = (await backend.versions(id).catch(() => [])).at(-1);
+      if (!last || last.lines !== d.lines || last.title !== d.title)
+        await this.addVersion(id, 'save', d, { title: d.title, lines: JSON.parse(d.lines) as string[], status: d.status }, Date.now());
+    }
+    await this.putDraft(id, { title: v.title, lines: v.lines, status: v.status });
+    await this.keepVersion(id, 'restore');
+    this.emit();
   }
 
   /** Before leaving an exercise: save it (autosave) and keep a version. */
@@ -283,8 +308,9 @@ class LibraryStore {
 
   async createExercise(folder: string | null, init?: { title: string; lines: string[] }): Promise<string> {
     const id = uid();
-    await this.do(id, { kind: 'exercise.create', title: init?.title ?? defaultTitle(Date.now()), folder });
+    // the text first: the exercise can open as soon as it exists, and must open with its lines
     if (init) await this.putDraft(id, { ...init, status: '' });
+    await this.do(id, { kind: 'exercise.create', title: init?.title ?? defaultTitle(Date.now()), folder });
     return id;
   }
 
@@ -348,6 +374,11 @@ class LibraryStore {
     await this.act(rest.map((id) => event(id, { kind: 'trash' })));
   }
 
+  /** Leaves a folder out of the error profile, or counts it again (M6). */
+  setLeftOut(id: string, leftOut: boolean) {
+    return this.do(id, { kind: 'folder.mistakes', leftOut });
+  }
+
   async trash(id: string) {
     if (this.state.lib.exercises.has(id)) await this.flush(id);
     await this.do(id, { kind: 'trash' });
@@ -355,6 +386,35 @@ class LibraryStore {
 
   restore(id: string) {
     return this.act(restoreEvents(this.state.lib, id));
+  }
+
+  /** Settings, "Reset Mistakes": count only checks from now on; `undo` counts them all again. */
+  resetMistakes(undo = false) {
+    return this.act([event('library', undo ? { kind: 'mistakes.reset', undo: true } : { kind: 'mistakes.reset' })]);
+  }
+
+  /**
+   * Settings, "Clear history": deletes every version except the newest of each exercise, for
+   * good. The text as it is now is kept as a version first where it is not the newest already,
+   * so what is kept is the current text.
+   */
+  async clearHistory(): Promise<number> {
+    await this.flush();
+    const newest = new Map<string, StoredVersion>();
+    for (const v of await backend.versions()) newest.set(v.exercise, v);
+    for (const [id, last] of newest) {
+      const d = this.saved.get(id);
+      if (d && (last.lines !== d.lines || last.title !== d.title))
+        await this.addVersion(id, 'save', d, { title: d.title, lines: JSON.parse(d.lines) as string[], status: d.status }, Date.now());
+    }
+    const n = (await this.write(() => backend.clearHistory())) ?? 0;
+    const l = await backend.load().catch(() => null);
+    if (l) {
+      this.versions = l.versions;
+      this.bytes = l.bytes;
+    }
+    this.emit();
+    return n;
   }
 
   /** Deletes for good (only called for Trash items). */

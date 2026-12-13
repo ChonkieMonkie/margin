@@ -15,16 +15,19 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { encodeStatus, isLive, titleOf, trashItems, type Mark as LibraryMark } from '@margin/library';
+import { encodeStatus, isLive, parseStatus, titleOf, trashItems, type Mark as LibraryMark } from '@margin/library';
 import { EXAMPLE, Editor } from './Editor';
 import { SettingsPage } from './SettingsPage';
 import { TrashPage } from './TrashPage';
+import { MistakesPage } from './MistakesPage';
+import { ExportDialog, PrintDoc, printPage, type PrintJob } from './Export';
 import { Sidebar, UNSORTED, crumbs } from './Sidebar';
 import { Dialog } from './Dialog';
 import { Icon, Logo } from './Marks';
 import { hasSavedView, loadSettings, loadView, saveSettings, saveView, type Settings, type View } from './draft';
 import { store, useLibrary } from './library/store';
-import { backend, inApp } from './library/backend';
+import { backend, inApp, type StoredVersion } from './library/backend';
+import { HistoryDrawer, dayText, reasonText, timeText, versionLines } from './History';
 import { warmUp } from './checkClient';
 import { UpdateBar } from './UpdateBar';
 import { keys } from './platform';
@@ -36,7 +39,7 @@ const DebugPage = lazy(() => import('./DebugPage').then((m) => ({ default: m.Deb
 // Start the checker's worker at once, so the first check is quick.
 warmUp();
 
-export type Page = 'editor' | 'settings' | 'debug' | 'trash';
+export type Page = 'editor' | 'settings' | 'debug' | 'trash' | 'mistakes';
 
 /** Apply the theme to the page and, in the app, to the window's title bar. */
 function applyTheme(theme: Settings['theme']) {
@@ -74,6 +77,21 @@ export function App() {
   /** Bumped to open the editor again from the library, after exercises were combined into it. */
   const [reload, setReload] = useState(0);
   const searchBox = useRef<HTMLInputElement>(null);
+  /** The history drawer (M6), and the old version shown read-only in place of the exercise. */
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [picked, setPicked] = useState<StoredVersion | null>(null);
+  /** The folder the Mistakes page shows (null: every course). */
+  const [mistakesIn, setMistakesIn] = useState<string | null>(null);
+  /** Export (M6): the folder or exercise in the export window, and what is being printed. */
+  const [exportFor, setExportFor] = useState<string | null>(null);
+  const [printJob, setPrintJob] = useState<PrintJob | null>(null);
+  // Once the page to print is in the document, open the print window.
+  useEffect(() => {
+    if (!printJob) return;
+    // (if the print window cannot open there is nothing more to do: the page stays as it was)
+    const frame = requestAnimationFrame(() => void printPage().catch(() => undefined));
+    return () => cancelAnimationFrame(frame);
+  }, [printJob]);
   const state = useLibrary();
   const { lib } = state;
 
@@ -110,6 +128,8 @@ export function App() {
     return best;
   }, [state.ready, lib, view]);
   const exercise = current ? lib.exercises.get(current) : undefined;
+  // a version of another exercise is not shown
+  const viewing = picked && picked.exercise === current && page === 'editor' ? picked : null;
 
   // The folders above the open exercise are shown open when you move to another exercise.
   // Not at start: the exercise restored from last time keeps the folders as you left them,
@@ -191,6 +211,25 @@ export function App() {
   );
 
   const trash = useCallback((id: string) => void store.trash(id), []);
+
+  const openMistakes = useCallback(
+    (folder: string | null) =>
+      leaveThen(() => {
+        setMistakesIn(folder);
+        setPage('mistakes');
+        if (narrow) setOverlay(false);
+      }),
+    [leaveThen, narrow],
+  );
+  /** From an example on the Mistakes page: the exercise, with that version shown from the history. */
+  const openVersion = useCallback(
+    (v: StoredVersion) => {
+      openExercise(v.exercise);
+      setHistoryOpen(true);
+      setPicked(v);
+    },
+    [openExercise],
+  );
 
   // Exercises combined as parts of the first: open it, with its new lines.
   const combine = useCallback(
@@ -292,6 +331,14 @@ export function App() {
   const onChange = useCallback((title: string, lines: string[]) => current && store.edit(current, title, lines), [current]);
   const onChecked = useCallback((mark: LibraryMark, parts: LibraryMark[]) => current && void store.checked(current, encodeStatus(mark, parts)), [current]);
 
+  const restoreVersion = (v: StoredVersion) => {
+    if (!current) return;
+    void store.restoreVersion(current, { title: v.title, lines: versionLines(v), status: v.status }).then(() => {
+      setPicked(null);
+      setReload((r) => r + 1);
+    });
+  };
+
   const unsaved = current ? state.unsaved.has(current) : false;
   const trashCount = useMemo(() => trashItems(lib).length, [lib]);
   const snap = current ? store.snapshot(current) : undefined;
@@ -313,7 +360,10 @@ export function App() {
             onNewExercise={(f) => newExercise(f)}
             openTrash={() => leaveThen(() => (setPage('trash'), narrow && setOverlay(false)))}
             openSettings={() => leaveThen(() => (setPage('settings'), narrow && setOverlay(false)))}
+            openMistakes={openMistakes}
+            onExport={setExportFor}
             hide={toggleSidebar}
+            restartForUpdate={() => void restartForUpdate()}
             onTrash={trash}
             onCombine={combine}
           />
@@ -352,10 +402,15 @@ export function App() {
             </div>
           ) : (
             <div className="crumbs">
-              <span className="crumb here">{page === 'trash' ? 'Trash' : page === 'editor' ? '' : 'Settings'}</span>
+              <span className="crumb here">{page === 'trash' ? 'Trash' : page === 'mistakes' ? 'Mistakes' : page === 'editor' ? '' : 'Settings'}</span>
             </div>
           )}
           <div className="toolbar" ref={setToolbar} />
+          {page === 'editor' && exercise && (
+            <button className="tool history-toggle" onClick={() => setHistoryOpen((o) => !o)} aria-pressed={historyOpen} title="Earlier versions and checks of this exercise">
+              <Icon name="clock" /> History
+            </button>
+          )}
           {page === 'editor' && exercise && !settings.autosave && (
             <button className="quiet save" onClick={() => current && void store.save(current)} disabled={!unsaved}>
               Save <kbd>{keys('⌘S')}</kbd>
@@ -367,26 +422,78 @@ export function App() {
             </button>
           )}
         </header>
-        <UpdateBar restart={() => void restartForUpdate()} />
+        {!sidebarShown && <UpdateBar restart={() => void restartForUpdate()} />}
         <main className={page}>
           {page === 'editor' && state.ready && exercise && snap && (
-            <Editor
-              key={`${exercise.id}:${reload}`}
-              flagged={flagged}
-              onUnflag={() => void store.flag(exercise.id, false)}
-              toolbar={toolbar}
-              autoCheck={settings.autoCheck}
-              practice={settings.practice}
-              setPractice={(practice) => update({ practice })}
-              ai={settings.ai}
-              onAiConsent={(p) => update({ ai: { ...settings.ai, consented: [...new Set([...settings.ai.consented, p])] } })}
-              initial={{ title: snap.title, lines: [...snap.lines] }}
-              titlePlaceholder={titleOf({ title: '', createdAt: exercise.createdAt })}
-              checkOnOpen={exercise.status !== ''}
-              focusTitle={fresh === exercise.id}
-              onChange={onChange}
-              onChecked={onChecked}
-            />
+            <div className="editor-row">
+              <div className="editor-col">
+                {viewing && (
+                  <div className="version-banner" role="status">
+                    <Icon name="clock" />
+                    <span className="version-what">
+                      <b>
+                        {dayText(viewing.at)} {timeText(viewing.at)}
+                      </b>{' '}
+                      · {reasonText(viewing.reason).toLowerCase()} · read only
+                    </span>
+                    <button className="quiet" onClick={() => setPicked(null)}>
+                      Back to now
+                    </button>
+                    <button className="primary" onClick={() => restoreVersion(viewing)}>
+                      Restore this version
+                    </button>
+                  </div>
+                )}
+                {viewing ? (
+                  <Editor
+                    key={`v${viewing.id}`}
+                    readOnly
+                    toolbar={null}
+                    autoCheck={false}
+                    practice={settings.practice}
+                    setPractice={(practice) => update({ practice })}
+                    ai={settings.ai}
+                    onAiConsent={(p) => update({ ai: { ...settings.ai, consented: [...new Set([...settings.ai.consented, p])] } })}
+                    initial={{ title: viewing.title, lines: versionLines(viewing) }}
+                    titlePlaceholder={titleOf({ title: '', createdAt: exercise.createdAt })}
+                    checkOnOpen
+                    onChange={() => {}}
+                    onChecked={() => {}}
+                  />
+                ) : (
+                  <Editor
+                    key={`${exercise.id}:${reload}`}
+                    flagged={flagged}
+                    onUnflag={() => void store.flag(exercise.id, false)}
+                    toolbar={toolbar}
+                    autoCheck={settings.autoCheck}
+                    practice={settings.practice}
+                    setPractice={(practice) => update({ practice })}
+                    ai={settings.ai}
+                    onAiConsent={(p) => update({ ai: { ...settings.ai, consented: [...new Set([...settings.ai.consented, p])] } })}
+                    initial={{ title: snap.title, lines: [...snap.lines] }}
+                    titlePlaceholder={titleOf({ title: '', createdAt: exercise.createdAt })}
+                    checkOnOpen={exercise.status !== ''}
+                    focusTitle={fresh === exercise.id}
+                    onChange={onChange}
+                    onChecked={onChecked}
+                  />
+                )}
+              </div>
+              {historyOpen && (
+                <HistoryDrawer
+                  exercise={exercise.id}
+                  versions={state.versions}
+                  currentMark={parseStatus(snap.status).mark}
+                  viewing={viewing?.id ?? null}
+                  onPick={setPicked}
+                  onClose={() => {
+                    setHistoryOpen(false);
+                    setPicked(null);
+                  }}
+                />
+              )}
+            </div>
           )}
           {page === 'editor' && state.ready && !exercise && (
             <div className="welcome">
@@ -411,12 +518,16 @@ export function App() {
               update={update}
               openTests={() => setPage('debug')}
               library={{ exercises: lib.exercises.size, versions: state.versions, bytes: state.bytes, native: backend.native }}
+              mistakesSince={lib.mistakesSince}
             />
           )}
           {page === 'debug' && (
             <Suspense fallback={<div className="loading">Loading the test suite…</div>}>
               <DebugPage />
             </Suspense>
+          )}
+          {page === 'mistakes' && state.ready && (
+            <MistakesPage lib={lib} folder={mistakesIn} setFolder={setMistakesIn} versionCount={state.versions} openVersion={openVersion} />
           )}
           {page === 'trash' && <TrashPage lib={lib} trashDays={settings.trashDays} openSettings={() => setPage('settings')} />}
         </main>
@@ -430,6 +541,9 @@ export function App() {
           </button>
         </div>
       )}
+
+      {exportFor && <ExportDialog lib={lib} id={exportFor} onClose={() => setExportFor(null)} onPrint={setPrintJob} />}
+      {printJob && <PrintDoc job={printJob} />}
 
       {leaving && (
         <Dialog

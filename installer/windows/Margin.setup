@@ -1,0 +1,58 @@
+; SetupBuilder project for Margin (https://github.com/ChonkieMonkie/margin).
+; Written by TheBlueBurger (https://github.com/TheBlueBurger), who also made SetupBuilder.
+; Build with build.ps1: it takes margin.exe out of the official MSI, sets
+; AppVersion below and runs SetupBuilder (2.8.0 or newer).
+;
+; Margin keeps its exercises in %APPDATA%\app.margin.desktop and its settings in
+; %LOCALAPPDATA%\app.margin.desktop. Updating and uninstalling leave both alone,
+; unless the user ticks "Also delete my exercises and settings".
+
+[Setup]
+AppName=Margin
+AppVersion=0.6.0
+AppPublisher=ChonkieMonkie
+AppCopyright=Copyright (C) 2026 ChonkieMonkie. GPL-3.0-or-later.
+AppURL=https://github.com/ChonkieMonkie/margin
+; The app's own identifier. Keep it the same in every version, so that updates
+; replace this installation.
+AppId=app.margin.desktop
+; Shown by the page's "License" link (setup.info.license).
+LicenseFile=assets\LICENSE.txt
+; The page asks "only for me" or "for everyone", and puts Margin in the folder of the copy
+; that an older installer made, if there is one (ui\app.js).
+InstallScope=preferuser
+CustomUIAsksScope=yes
+DefaultDirName={autopf}\Margin
+MinVersion=10.0
+OutputFile=Output\MarginSetup.exe
+SetupIcon=assets\margin.ico
+WizardColor=#2563EB
+Compression=lzma2
+AllowChangeDir=yes
+Uninstaller=yes
+CreateUninstallRegKey=yes
+; One page for installing and uninstalling: ui\app.js looks at setup.info.mode.
+; Margin itself needs WebView2, and only the page removes old copies. So there is no
+; classic wizard: without WebView2, setup says it is required and offers the download.
+CustomUI=ui
+CustomUISize=880x560
+UninstallCustomUI=ui
+UninstallCustomUISize=620x470
+CustomUIFallback=no
+; The page also runs with /S and /P, so that updates replace the old installers' copies too. It stays hidden
+; with /S unless it needs an answer, and shows its progress with /P.
+CustomUISilent=yes
+
+[Files]
+Source: "bin\margin.exe"; DestDir: "{app}"
+Source: "assets\LICENSE.txt"; DestDir: "{app}"
+; setup.exe and the uninstaller are built from SetupBuilder (MIT), so its notice goes along.
+Source: "assets\SetupBuilder-LICENSE.txt"; DestDir: "{app}"
+
+[Shortcuts]
+Name: "Margin"; Location: startmenu; Target: "{app}\margin.exe"
+Name: "Margin"; Location: desktop; Target: "{app}\margin.exe"; Description: "Add a shortcut to the desktop"; Flags: optional unchecked
+
+[Run]
+; Without skipifsilent, so that Margin opens again after it updates itself (/P /UPDATE).
+Filename: "{app}\margin.exe"; Description: "Open Margin"; Flags: postinstall nowait

@@ -24,6 +24,9 @@ import {
   existsWhereOtherDoesNot,
   fmt,
   identical,
+  isImproper,
+  quickIntegrals,
+  scopeTag,
   num,
   sym,
   symbolOf,
@@ -32,10 +35,13 @@ import {
   type SubstitutionMap,
   hasPM,
   branches,
+  wrongSideLimit,
 } from './engine';
 import { noteItems, parseLine, plainFunctions, type BoxItem, type ParsedLine, type Segment } from './parse';
 import { antiderivativeDiagnosis, bracketVariable, diagnose, equationRelation, solutions, substitutionDiagnosis } from './diagnose';
 import { describe } from './describe';
+import { improperDiagnosis } from './improper';
+import { followsFromForm, formProblem, freshNames, namesTex, solveAnsatz } from './ansatz';
 import { hint } from './hints';
 import { checkGeneral, paramSet } from './periodic';
 import { dimsOf, dimsText, hasUnits, SI_ONES } from './units';
@@ -202,19 +208,30 @@ function checkBox(box: BoxItem[], subs: SubstitutionMap, issues: Issue[], notes:
   }
   for (const item of box) {
     if (item.kind === 'unread') {
-      issues.push(issue('unknown', { kind: 'undecided', reason: 'cannot-read' }));
+      issues.push(issue('unknown', { kind: 'undecided', reason: 'note-unread' }));
       notes.push({ message: `Could not read $${item.raw}$ in the note, so it was not checked.` });
     }
     if (item.kind === 'differential') {
       const g = subs[item.variable];
-      const h = subs[item.wrt];
+      // "dt = 8x" without dx: the old variable is the one the substitution is written in
+      let wrt = item.wrt;
+      if (item.noDx) {
+        const old = g ? allVars(g) : Object.entries(subs).filter(([, e]) => allVars(e).includes(item.variable)).map(([v]) => v);
+        if (old.length !== 1) {
+          issues.push(issue('unknown', { kind: 'undecided', reason: 'note-unread' }));
+          notes.push({ message: `Could not read $${item.raw}$ in the note, so it was not checked.` });
+          continue;
+        }
+        wrt = old[0];
+      }
+      const h = subs[wrt];
       let expected: Expr | undefined;
       let cmpSubs: SubstitutionMap = {};
-      if (g && allVars(g).includes(item.wrt)) {
-        expected = ce.box(['D', g.json, item.wrt]).evaluate();
+      if (g && allVars(g).includes(wrt)) {
+        expected = ce.box(['D', g.json, wrt]).evaluate();
       } else if (h && allVars(h).includes(item.variable)) {
         expected = ce.box(['Divide', 1, ce.box(['D', h.json, item.variable]).evaluate().json]);
-        cmpSubs = { [item.wrt]: h };
+        cmpSubs = { [wrt]: h };
       }
       if (!expected) continue;
       const same = identical(item.factor, expected, { subs: cmpSubs });
@@ -224,9 +241,12 @@ function checkBox(box: BoxItem[], subs: SubstitutionMap, issues: Issue[], notes:
           issue('error', {
             kind: 'substitution-note-wrong',
             text: item.raw,
-            expected: `d${item.variable} = ${tex(expected.simplify())}\\,d${item.wrt}`,
+            expected: `d${item.variable} = ${tex(expected.simplify())}\\,d${wrt}`,
           }),
         );
+      } else if (same === true && item.noDx) {
+        // right, but without its dx it says dt equals a number: write the differential
+        issues.push(issue('warning', { kind: 'differential-missing', expected: `d${item.variable} = ${tex(item.factor)}\\,d${wrt}` }));
       }
     }
     if (item.kind === 'limit') {
@@ -318,7 +338,21 @@ function fixContext(A: Segment, subs: SubstitutionMap, defs: SubstitutionMap, up
       return null;
     }
   };
-  return { value, target, same: (v) => identical(target, v, { upToConstant, subs }) === true };
+  // A candidate is screened with its integrals worked out by numbers (fast); one that passes, or
+  // that the screen cannot decide, is compared the usual way, so the screen only drops candidates.
+  const same = (v: Expr): boolean => {
+    quickIntegrals.on = true;
+    let quick: boolean | null;
+    try {
+      quick = identical(target, v, { upToConstant, subs });
+    } catch {
+      quick = null;
+    } finally {
+      quickIntegrals.on = false;
+    }
+    return quick !== false && identical(target, v, { upToConstant, subs }) === true;
+  };
+  return { value, target, same };
 }
 
 /** A candidate correct step, used only if it is right. */
@@ -673,7 +707,73 @@ export function check(lines: string[], opts: CheckOptions = {}): LineResult[] {
   }
 }
 
-function checkInScope(lines: string[], context: number): LineResult[] {
+/**
+ * The lines that work on a form with unknown constants (partial fractions): the equation for the
+ * constants ("1 = A(x+2) + B(x-1)"), equations from comparing coefficients, and their values
+ * ("A = 1/3, B = -1/3"), checked against the values that make the form right. null for every
+ * other line. For a side calculation, whose chains are otherwise checked one at a time.
+ */
+export function checkAnsatz(lines: string[]): (LineResult | null)[] {
+  ce.pushScope();
+  try {
+    const touched = new Set<number>();
+    const report = checkInScope(lines, 0, touched);
+    return report.map((r, i) => (touched.has(i) ? r : null));
+  } finally {
+    ce.popScope();
+  }
+}
+
+/** "x = 1: 2 = 5A" → the equations after the colon with x = 1 put in; null when the line is not like that. */
+function atPoint(raw: string, v: string): [Expr, Expr][] | null {
+  const m = new RegExp(`^\\s*${v}\\s*=\\s*(.+?)\\s*(?::|\\\\colon|\\\\Rightarrow|\\\\implies|\\\\Longrightarrow|\\\\rightarrow)\\s*(.+)$`).exec(raw);
+  if (!m) return null;
+  try {
+    const point = ce.parse(m[1]);
+    const rest = parseLine(m[2], false);
+    if (!point.isValid || !isConstant(point) || rest.kind !== 'chain' || rest.continues || rest.segments.length < 2 || rest.segments.some((x) => !x.readable)) return null;
+    const put = (e: Expr) => e.subs({ [v]: point });
+    return rest.segments.slice(1).map((seg, k): [Expr, Expr] => [put(rest.segments[k].value), put(seg.value)]);
+  } catch {
+    return null;
+  }
+}
+
+/** The symbols written on a line. */
+function lineSymbols(L: ParsedLine): string[] {
+  try {
+    if (L.kind === 'chain') return allVars(...L.segments.map((s) => s.expr));
+    if (L.kind === 'disjunction') return allVars(...L.alts.flat());
+  } catch {
+    /* not read */
+  }
+  return [];
+}
+
+/**
+ * "A(4x^2+1) + B(x-1)": the constants of partial fractions times a bracket, which the Compute
+ * Engine reads as calls of functions A and B (and then cannot read "A4x^2" at all). A, B, C or E
+ * written before a bracket is declared a number in this check's scope, unless the lines use it
+ * as a function of a letter ("A(x)", "A(r) = \\pi r^2"). D is left alone: it is the derivative.
+ */
+function declareConstants(lines: string[]): void {
+  scopeTag.value = '';
+  const before = new Set<string>();
+  for (const raw of lines) for (const m of raw.matchAll(/(?<![\\a-zA-Z_^])([A-CE])\s*(?:\\left\s*)?\(/g)) before.add(m[1]);
+  for (const X of before) {
+    const asFunction = new RegExp(`(?<![\\\\a-zA-Z_^])${X}\\s*(?:\\\\left\\s*)?\\(\\s*[a-z]\\s*(?:\\\\right\\s*)?\\)`);
+    if (lines.some((l) => asFunction.test(l))) continue;
+    try {
+      ce.declare(X, 'real');
+      scopeTag.value += X;
+    } catch {
+      /* already known here: leave it */
+    }
+  }
+}
+
+function checkInScope(lines: string[], context: number, touched?: Set<number>): LineResult[] {
+  declareConstants(lines);
   const parsed: ParsedLine[] = [];
   let trailing = false;
   for (const [i, raw] of lines.entries()) {
@@ -688,6 +788,14 @@ function checkInScope(lines: string[], context: number): LineResult[] {
   // as an equation only when a neighbouring line is also an equation (we are solving). Alone,
   // it is a claim that A equals B, or a definition when A is a plain name.
   const like = parsed.map(eqLike);
+  // a partial fraction form ("\\frac{2}{(x-1)(4x^2+1)} = \\frac{A}{x-1} + \\frac{Bx+C}{4x^2+1}") is a
+  // claim to check for every x, not an equation to solve with the lines next to it
+  parsed.forEach((p, i) => {
+    if (p.kind !== 'chain' || p.continues || p.segments.length !== 2 || p.segments.some((x) => !x.readable)) return;
+    const [l, r] = p.segments;
+    const names = freshNames(l.value, r.value, new Set());
+    if (names.length && (solveAnsatz(l.value, r.value, new Set()) !== null || formProblem(l.value, r.value, names) !== null)) like[i] = false;
+  });
   const given = parsed.map(() => false);
   // the context and the lines after it are neighbours of nothing in the other
   const allNonEmpty = parsed.map((p, i) => (p.kind === 'empty' ? -1 : i)).filter((i) => i >= 0);
@@ -734,6 +842,22 @@ function checkInScope(lines: string[], context: number): LineResult[] {
   let chainRaw = ''; // the lines of the current chain, to tell derivatives and integrals apart for hints
   let system: Equation[] | null = null; // a system of equations the next lines are solving
   let prevStep: Equation[] | null = null; // the step before, in that system
+  // Forms with unknown constants that some values make right (partial fractions), with those values.
+  /** Partial fraction forms that are not complete, by line: shown in a side calculation even on a chain's first line. */
+  const formIssues = new Map<number, Issue[]>();
+  /** Lines with a whole form on them ("\frac{2}{…} = \frac{A}{x-1} + …"): marked in a side calculation too. */
+  const formLines = new Set<number>();
+  const ansatzFound: { line: number; names: string[]; values: Record<string, Expr>; form: [Expr, Expr]; vars: string[] }[] = [];
+  /** The lines after a form that still work on its constants: up to the first line without them. */
+  const ansatzLines = (a: { line: number; names: string[] }): number[] => {
+    const out: number[] = [];
+    for (let i = a.line + 1; i < parsed.length; i++) {
+      if (parsed[i].kind === 'empty') continue;
+      if (!lineSymbols(parsed[i]).some((v) => a.names.includes(v))) break;
+      out.push(i);
+    }
+    return out;
+  };
 
   const withDefs = (seg: Segment): Segment => {
     if (!Object.keys(defs).length) return seg;
@@ -1025,11 +1149,64 @@ function checkInScope(lines: string[], context: number): LineResult[] {
     const where = conds.length ? (pt: Record<string, number>) => conds.every((c) => truthAt(c.expr.json, pt) === true) : undefined;
     const condText = conds.map((c) => c.latex).join(',\\ ');
     if (conds.length) notes.push({ message: `Checked where $${condText}$.` });
+    // the constants of a form found above, when this line still works on them or goes on from them ("= …")
+    let form = ansatzFound.find((a) => {
+      const on = ansatzLines(a);
+      if (on.includes(idx)) return true;
+      const last = on.length ? on[on.length - 1] : a.line;
+      const next = parsed.findIndex((p, i) => i > last && p.kind !== 'empty');
+      return next === idx && L.continues;
+    });
+    const putIn = (seg: Segment): Segment => {
+      if (!form) return seg;
+      try {
+        return { ...seg, value: seg.value.subs(form.values) };
+      } catch {
+        return seg;
+      }
+    };
     for (let k = firstLink; k + 1 < S.length; k++) {
       if (hasIndefinite(S[k]) || hasIndefinite(S[k + 1])) sawIndefinite = true;
-      const A = withNewConstants(S[k], S[k + 1], sawIndefinite, subs);
-      const B = withNewConstants(S[k + 1], S[k], sawIndefinite, subs);
+      const A = putIn(withNewConstants(S[k], S[k + 1], sawIndefinite, subs));
+      const B = putIn(withNewConstants(S[k + 1], S[k], sawIndefinite, subs));
+      // partial fractions: a form with new unknown constants is right when some values of them fit
+      const known = new Set([...Object.keys(subs), ...Object.keys(defs)]);
+      const ansatz = A.newConstant || B.newConstant ? null : solveAnsatz(A.value, B.value, known);
+      // is the form itself complete (Bx + C over 4x^2 + 1, a term for each power of a repeated factor)?
+      const fresh = A.newConstant || B.newConstant ? [] : freshNames(A.value, B.value, known);
+      const incomplete = fresh.length ? formProblem(A.value, B.value, fresh) : null;
+      if (incomplete) {
+        const d: Diagnosis = { kind: 'ansatz-form', ...incomplete };
+        // values may fit this time; the form is still not the one that always works
+        issues.push(issue(ansatz?.kind === 'fits' || ansatz?.kind === 'unknown' ? 'warning' : 'error', d, k));
+        formIssues.set(idx, [...(formIssues.get(idx) ?? []), issues[issues.length - 1]]);
+        if (ansatz?.kind === 'fits' && ansatz.values) {
+          form = { line: idx, names: ansatz.names, values: ansatz.values, form: [A.value, B.value], vars: allVars(A.value) };
+          ansatzFound.push(form);
+        }
+        continue;
+      }
+      if (ansatz) {
+        if (!L.continues && k === 0) formLines.add(idx);
+        const names = namesTex(ansatz.names);
+        if (ansatz.kind === 'fits') {
+          notes.push({ message: `There are values of $${names}$ that make this hold for every $${ansatz.variable}$.` });
+          if (ansatz.values) {
+            form = { line: idx, names: ansatz.names, values: ansatz.values, form: [A.value, B.value], vars: allVars(A.value) };
+            ansatzFound.push(form);
+          }
+        } else if (ansatz.kind === 'impossible') {
+          issues.push(issue('error', { kind: 'ansatz-impossible', names, variable: ansatz.variable, fraction: ansatz.fraction }, k));
+        } else issues.push(issue('unknown', { kind: 'undecided', reason: 'cannot-evaluate' }, k));
+        continue;
+      }
       if (endsInConstant(B)) constantAdded.push({ line: idx, link: k });
+      // a one-sided limit from the side where its expression has no value: the values may still agree
+      const side = wrongSideLimit(S[k + 1].value);
+      if (side) {
+        issues.push(issue('error', { kind: 'limit-side', ...side }, k));
+        continue;
+      }
       const plain = unitsLeftOut(A, B, subs);
       if (plain === true) continue;
       if (plain === false) {
@@ -1070,14 +1247,18 @@ function checkInScope(lines: string[], context: number): LineResult[] {
         // Explain with what was written, not with the fixed values given to new constants.
         const [dA, dB] = A.newConstant || B.newConstant ? [S[k], S[k + 1]] : [A, B];
         const before = issues.length;
-        linkDiagnoses(dA, dB, subs).forEach((d) => {
+        const improper = improperDiagnosis(dA.value, dB.value);
+        (improper ? [improper] : linkDiagnoses(dA, dB, subs)).forEach((d) => {
           // Next to an indefinite integral the expected answer includes its constant.
           const shown = upToConstant && d.kind === 'not-equal' && d.expected ? { ...d, expected: `${d.expected} + C` } : d;
           issues.push(issue('error', shown, k));
         });
         const conv = issues[before]?.diagnosis;
         const plusC = upToConstant && (hasIndefinite(dA) || hasIndefinite(dB));
-        const fix = conv?.kind === 'unit-conversion' ? null : fixFor(dA, S[k + 1], subs, defs, upToConstant, conv, A.integral?.variable ?? definite?.variable);
+        // no changed versions of a line with limits or improper integrals: each costs the Compute
+        // Engine a long time to work out (1–3 s for a line), and none is a step a person meant
+        const heavy = isImproper(dA.value) || isImproper(S[k + 1].value);
+        const fix = conv?.kind === 'unit-conversion' || heavy ? null : fixFor(dA, S[k + 1], subs, defs, upToConstant, conv, A.integral?.variable ?? definite?.variable);
         const step = (() => {
           try {
             return recogniseStep(dA, S[k + 1], subs);
@@ -1141,6 +1322,61 @@ function checkInScope(lines: string[], context: number): LineResult[] {
     lastExpr = L.kind === 'chain' && !L.trailingEquals && !eqLike(L);
     return done();
   });
+
+  // The equations and values for the constants of a form, checked with the values that make it right.
+  for (const a of ansatzFound) {
+    const names = namesTex(a.names);
+    for (const i of ansatzLines(a)) {
+      const L = parsed[i];
+      const issues: Issue[] = [];
+      const pairs = givenPairs(L);
+      let eqs: [Expr, Expr][] = [];
+      // "x = 1: 2 = 5A" (or "x = 1 \\Rightarrow 2 = 5A"): the equation for the constants at one value of x
+      const at = a.vars.length === 1 ? atPoint(L.raw, a.vars[0]) : null;
+      if (at) {
+        eqs = at;
+      } else if (pairs && pairs.every(([n]) => a.names.includes(n))) {
+        for (const [n, v] of pairs) {
+          const want = a.values[n];
+          if (Math.abs(num(v) - num(want)) > 1e-9 * (1 + Math.abs(num(want)))) issues.push(issue('error', { kind: 'ansatz-value', name: n, expected: tex(want), got: tex(v) }));
+        }
+      } else if (L.kind === 'chain' && !L.continues && L.segments.length >= 2) {
+        eqs = L.segments.slice(1).map((seg, k) => [L.segments[k].value, seg.value]);
+      } else if (L.kind === 'disjunction') {
+        eqs = L.alts;
+      } else continue;
+      eqs.forEach(([l, r], k) => {
+        // with the variable in it ("1 = A(x+2) + B(x-1)"): the form with both sides multiplied by
+        // the same factor; without ("A + B = 0", "x = 1 gives B = 1/3"): true for the values that fit
+        const withVar = allVars(l, r).some((v) => a.vars.includes(v));
+        let same: boolean | null;
+        try {
+          same = withVar ? followsFromForm(a.form, [l, r], a.names, a.vars) : identical(l.subs(a.values), r.subs(a.values), { subs });
+        } catch {
+          same = null;
+        }
+        if (same === false) issues.push(issue('error', { kind: 'ansatz-equation', names, how: withVar ? 'factor' : 'values' }, k));
+        else if (same === null) issues.push(issue('unknown', { kind: 'undecided', reason: 'cannot-evaluate' }, k));
+      });
+      for (const x of issues) {
+        const h = hint(x.diagnosis, {});
+        if (h) x.hint = h;
+      }
+      report[i] = { ...report[i], status: worst(issues), issues, notes: [] };
+      touched?.add(i);
+    }
+  }
+  for (const i of formLines) if (!formIssues.has(i)) touched?.add(i);
+  // a line that only starts a form ("2 = \frac{A}{x-1} + \frac{B}{4x^2+1}"): its form problem alone
+  for (const [i, list] of formIssues) {
+    if (touched?.has(i) || !touched) continue;
+    for (const x of list) {
+      const h = hint(x.diagnosis, {});
+      if (h) x.hint = h;
+    }
+    report[i] = { ...report[i], status: worst(list), issues: list, notes: [] };
+    touched.add(i);
+  }
 
   // A missing "+ C" is only a warning when no later step adds it.
   for (const m of missingC) {

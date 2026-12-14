@@ -134,8 +134,8 @@ jobs:
     needs: release
     runs-on: windows-latest
     env:
-      # SetupBuilder v2.8.1, pinned to its commit and built from source
-      SETUPBUILDER_COMMIT: c3aca1a5f83a78884422461b01542e639f08538c
+      # SetupBuilder v2.8.2, pinned to its commit and built from source
+      SETUPBUILDER_COMMIT: efc1eeabcea3b63258fd904d68042d82a3bd228c
     steps:
       - uses: actions/checkout@v5
 

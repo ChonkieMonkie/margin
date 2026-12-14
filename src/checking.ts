@@ -18,7 +18,7 @@
 // did not change since it was last checked (in this exercise or another one opened before) is
 // not checked again. Runs in the background worker (checkWorker.ts), or here if there is none.
 
-import { buildsOnError, check, checkNotes, type LineResult } from '@margin/checker';
+import { buildsOnError, check, checkAnsatz, checkNotes, type LineResult } from '@margin/checker';
 import { isMarker, partLabel, putInto, sideBlocks, startsWithRelation, worstMark, type Mark, type SideBlock } from '@margin/library';
 
 export interface ExerciseCheck {
@@ -128,6 +128,15 @@ function checkSide(latex: string[], b: SideBlock, main: number[], ctx: string[],
       results[i] = res[k];
       const from = f[k];
       if (from !== null && from > 0) follows[i] = chain[from];
+    });
+  }
+  // partial fractions: the equation and values for A, B … start chains of their own, so they are
+  // checked across the block against the values that make the form right
+  if (written.some((i) => /(^|[^\\a-zA-Z])[A-Z](?![a-zA-Z])/.test(latex[i]))) {
+    const forms = checkAnsatz(written.map((i) => latex[i]));
+    written.forEach((i, k) => {
+      const r = forms[k];
+      if (r) results[i] = r;
     });
   }
   const wrong = written.find((i) => results[i]?.status === 'error');

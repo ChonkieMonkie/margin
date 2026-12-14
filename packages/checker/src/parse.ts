@@ -68,7 +68,8 @@ export interface Segment {
 /** One statement inside a substitution box. */
 export type BoxItem =
   | { kind: 'substitution'; raw: string; variable: string; value: Expr }
-  | { kind: 'differential'; raw: string; variable: string; wrt: string; factor: Expr }
+  /** `noDx`: written without the old differential ("dt = 8x"); `wrt` is then empty and worked out from the substitution. */
+  | { kind: 'differential'; raw: string; variable: string; wrt: string; factor: Expr; noDx?: boolean }
   | { kind: 'limit'; raw: string; fromVar: string; fromValue: Expr; toVar: string; toValue: Expr }
   /** A statement that could not be read: it is not checked, so the line cannot be marked correct. */
   | { kind: 'unread'; raw: string };
@@ -475,6 +476,11 @@ function parseBoxItem(piece: string): BoxItem | null {
     if (diffs.length === 0) {
       re = TRAILING_DIFF;
       diffs = [...rhs.matchAll(re)];
+    }
+    // "dt = 8x": the dx left out; which variable it belongs to follows from the substitution
+    if (diffs.length === 0) {
+      const factor = ce.parse(rhs);
+      return factor.isValid ? { kind: 'differential', raw, variable: dm[1], wrt: '', factor, noDx: true } : null;
     }
     if (diffs.length !== 1) return null;
     const wrt = diffs[0][1];

@@ -109,8 +109,24 @@ export function hint(d: Diagnosis, ctx: HintContext = {}): string | undefined {
     case 'extra-solutions':
       return 'Squaring both sides can add solutions: put each one back into the original equation.';
     case 'not-equivalent':
+    case 'differential-missing':
+      return 'dt and dx go together: from t = g(x), dt = g′(x) dx. Without dx the line says dt is a number.';
     case 'does-not-follow':
       return 'Do the same thing to both sides of the equation.';
+    case 'split-integral':
+      return 'Split at a point c inside the interval: ∫ from a to b = ∫ from a to c + ∫ from c to b. The pieces meet at c and cover a to b exactly once.';
+    case 'ansatz-form':
+      return 'Each factor (x − a)ⁿ of the denominator needs the terms A₁/(x − a) + … + Aₙ/(x − a)ⁿ, and a factor x² + px + q with no real roots needs (Bx + C)/(x² + px + q).';
+    case 'ansatz-impossible':
+      if (!d.fraction) return undefined;
+      return 'Each factor (x − a)ⁿ of the denominator needs the terms A₁/(x − a) + … + Aₙ/(x − a)ⁿ, and a factor x² + px + q with no real roots needs (Bx + C)/(x² + px + q). If the numerator has the higher degree, divide first.';
+    case 'ansatz-value':
+    case 'ansatz-equation':
+      return 'Multiply both sides by the whole denominator. Then put in the roots of the denominator for x, or compare the coefficients of each power of x.';
+    case 'limit-point':
+      return 'Put a letter in place of the bound where the integral is improper, and let it go to that bound from inside the interval: ∫ from a to b = lim (c → a⁺) ∫ from c to b.';
+    case 'limit-side':
+      return 'The variable comes from inside the interval, where the integrand is defined: c → a⁺ at a lower bound, b → b⁻ at an upper bound.';
     case 'wrong-solve':
       return 'Put your value back into the equation to check it.';
     case 'inequality-turn':

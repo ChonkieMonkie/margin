@@ -56,6 +56,34 @@ describe('side calculations in a check', () => {
     expect(status(checkExercise(sub('dt = 2x\\,dx', 'x = 0 \\Longrightarrow t = 1, x = 1 \\Longrightarrow t = 3')))).toEqual(['-', 'ok', '-', '-', 'ok', 'error', '-', 'ok']);
   });
 
+  it('checks partial fractions in a side calculation, across its chains', () => {
+    const I = '\\int_0^{1/2}\\frac{1}{(1-x)^2}\\arctan(2x)dx';
+    const pf = (eq: string, vals: string) => ['%part a', I, '%side', '\\frac{1}{(1-x)^2}', '= \\frac{A}{1-x}+\\frac{B}{(1-x)^2}', eq, vals, '%endside'];
+    expect(status(checkExercise(pf('1 = A(1-x)+B', 'A = 0,\\ B = 1')))).toEqual(['-', 'ok', '-', '-', 'ok', 'ok', 'ok', '-']);
+    expect(status(checkExercise(pf('1 = A(1-x)+2B', 'A = 0,\\ B = 2')))).toEqual(['-', 'ok', '-', '-', 'ok', 'error', 'error', '-']);
+  });
+
+  it('flags an incomplete partial fraction form on the first line of a chain in a side calculation', () => {
+    const I = '\\int_0^{1/2}\\frac{1}{-(x-1)}\\frac{1}{4x^2+1}\\cdot 2dx';
+    const block = (form: string) => ['%part a', I, '%side', I, '=\\int_0^{1/2}-\\frac{2}{(x-1)(4x^2+1)}dx', form, '%endside'];
+    expect(status(checkExercise(block('2=\\frac{A}{x-1}+\\frac{B}{4x^2+1}')))).toEqual(['-', 'ok', '-', '-', 'ok', 'error', '-']);
+    expect(status(checkExercise(block('\\frac{-2}{(x-1)(4x^2+1)}=\\frac{A}{x-1}+\\frac{Bx+C}{4x^2+1}')))).toEqual(['-', 'ok', '-', '-', 'ok', 'ok', '-']);
+  });
+
+  it('checks a partial fraction form with Bx + C and its cleared equation in a side calculation', () => {
+    const I = '\\int_0^{1/2}\\frac{1}{-(x-1)}\\frac{1}{4x^2+1}\\cdot 2dx';
+    const form = '\\frac{2}{\\left(x-1\\right)\\left(4x^2+1\\right)}=\\frac{A}{x-1}+\\frac{Bx+C}{4x^2+1}';
+    const block = (eq: string) => ['%part a', I, '%side', I, '=\\int_0^{1/2}-\\frac{2}{(x-1)(4x^2+1)}dx', form, eq, '=A4x^2+A+Bx-B', '%endside'];
+    expect(status(checkExercise(block('2=A\\left(4x^2+1\\right)+B\\left(x-1\\right)')))).toEqual(['-', 'ok', '-', '-', 'ok', 'ok', 'error', 'ok', '-']);
+  });
+
+  it('checks a substitution box in a side calculation, with dt written without dx', () => {
+    const I = '\\int_0^{1/2}\\frac{8x}{4x^2+1}dx';
+    const block = (dt: string) => ['%part a', I, '%side', I, `=\\left\\lbrack t=4x^2+1,${dt},x=0\\Longrightarrow t=1,x=\\frac{1}{2}\\Longrightarrow t=2\\right\\rbrack`, '=\\int_1^2\\frac{1}{t}dt', '%endside'];
+    expect(status(checkExercise(block('dt=8x')))).toEqual(['-', 'ok', '-', '-', 'warning', 'ok', '-']);
+    expect(status(checkExercise(block('dt=8x\\,dx')))).toEqual(['-', 'ok', '-', '-', 'ok', 'ok', '-']);
+  });
+
   it('counts an error in a side calculation in its part', () => {
     const lines = ['%part a', L3, `%side ${PIECE}`, '\\frac{1}{4}-\\frac{3}{2}+1', '= 1', '%endside', '%part b', 'x', '= x'];
     expect(checkExercise(lines).parts).toEqual(['error', 'ok']);

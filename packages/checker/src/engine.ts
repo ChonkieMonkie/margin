@@ -108,6 +108,40 @@ function quad(f: Expr, v: string, a: number, b: number, n: number): [number, num
 
 const checkedIntegrals = new Map<string, unknown>();
 
+/**
+ * While on, a definite integral with number limits and no other letters is worked out by numbers
+ * only (two step sizes that agree), never by the Compute Engine's symbolic integration, which
+ * takes 50–100 ms an integral. For screening candidate corrections (stepfix.ts): each changes one
+ * term, so each has integrals never seen before. A candidate that passes is checked again the
+ * usual way, so nothing decided changes.
+ */
+export const quickIntegrals = { on: false };
+const quickValues = new Map<string, unknown>();
+function quickValue(k: unknown[], key: string): unknown {
+  if (quickValues.has(key)) return quickValues.get(key);
+  let out: unknown = null;
+  try {
+    const fn = k[1] as unknown[];
+    const lim = k[2] as unknown[];
+    const v = fn[2] as string;
+    const body = Array.isArray(fn[1]) && fn[1][0] === 'Block' && fn[1].length === 2 ? fn[1][1] : fn[1];
+    const f = ce.box(body as Parameters<typeof ce.box>[0]);
+    const a = num(ce.box(lim[2] as Parameters<typeof ce.box>[0]));
+    const b = num(ce.box(lim[3] as Parameters<typeof ce.box>[0]));
+    if (Number.isFinite(a) && Number.isFinite(b) && symbolsOf(f).every((u) => u === v)) {
+      const coarse = quad(f, v, a, b, 24);
+      const fine = quad(f, v, a, b, 48);
+      const scale = 1 + Math.abs(fine[0]) + Math.abs(fine[1]);
+      const stable = fine.every(Number.isFinite) && Math.abs(coarse[0] - fine[0]) + Math.abs(coarse[1] - fine[1]) < 1e-9 * scale;
+      if (stable) out = Math.abs(fine[1]) < 1e-12 * scale ? fine[0] : ['Complex', fine[0], fine[1]];
+    }
+  } catch {
+    out = null;
+  }
+  quickValues.set(key, out);
+  return out;
+}
+
 // The Compute Engine's symbolic value of one integral (its MathJSON as the key). Working out an
 // integral can take tens of milliseconds, and each one was worked out three times per check.
 const integralValues = new Map<string, unknown>();
@@ -131,6 +165,13 @@ function withCheckedIntegrals(e: Expr): Expr {
     const lim = k[2];
     if (!Array.isArray(lim) || lim[0] !== 'Limits' || lim[1] !== k[1][2] || lim.length !== 4) return k;
     const key = JSON.stringify(k);
+    if (quickIntegrals.on) {
+      const q = quickValue(k, key);
+      if (q !== null) {
+        changed = true;
+        return q;
+      }
+    }
     if (checkedIntegrals.has(key)) {
       const c = checkedIntegrals.get(key);
       if (c !== k) changed = true;
@@ -239,12 +280,42 @@ const subsKey = (subs: SubstitutionMap) => {
   return JSON.stringify(ks.sort().map((k) => [k, (subs[k] as Expr).json]));
 };
 
+/**
+ * Every check parses its lines again, so the per-object cache above starts empty each time: a
+ * check after the last line changed worked out every limit and integral of the lines above it
+ * again (100–300 ms). These two caches keep results by text across checks: the expression's
+ * MathJSON, the substitutions, and how the check's scope reads letters (`scopeTag`: the letters
+ * declared numbers there, see check.ts). They keep MathJSON and numbers, never boxed expressions,
+ * and are emptied when they grow large.
+ */
+export const scopeTag = { value: '' };
+const LASTING = 20000;
+const symLasting = new Map<string, unknown>();
+const numLasting = new Map<string, number[]>();
+const lastingPut = <V>(m: Map<string, V>, k: string, v: V) => {
+  if (m.size >= LASTING) m.clear();
+  m.set(k, v);
+};
+
 export function sym(e: Expr, subs: SubstitutionMap = {}): Expr {
-  const key = subsKey(subs);
+  const key = (quickIntegrals.on ? 'quick:' : '') + subsKey(subs);
   let m = symCache.get(e);
   const hit = m?.get(key);
   if (hit) return hit;
-  const r = symUncached(e, subs);
+  const text = `${scopeTag.value}|${key}|${JSON.stringify(e.json)}`;
+  const known = symLasting.get(text);
+  let r: Expr | null = null;
+  if (known !== undefined) {
+    try {
+      r = ce.box(known as Parameters<typeof ce.box>[0]);
+    } catch {
+      r = null;
+    }
+  }
+  if (!r) {
+    r = symUncached(e, subs);
+    lastingPut(symLasting, text, r.json);
+  }
   if (!m) symCache.set(e, (m = new Map()));
   m.set(key, r);
   return r;
@@ -253,7 +324,11 @@ export function sym(e: Expr, subs: SubstitutionMap = {}): Expr {
 function symUncached(e: Expr, subs: SubstitutionMap): Expr {
   let r: Expr;
   try {
-    r = withCheckedIntegrals(withSimplerIntegrands(e)).evaluate();
+    if (quickIntegrals.on) {
+      // the integrals worked out by numbers first: the rest, if any, the usual way
+      const pre = withCheckedIntegrals(e);
+      r = (hasIntegrate(pre.json) ? withCheckedIntegrals(withSimplerIntegrands(pre)) : pre).evaluate();
+    } else r = withCheckedIntegrals(withSimplerIntegrands(e)).evaluate();
   } catch {
     return e;
   }
@@ -341,13 +416,108 @@ export function numAt(e: Expr, pt: Record<string, number>, complex = false): num
 }
 
 function slowNumAt(e: Expr, pt: Record<string, number>, complex: boolean): number[] {
+  const text = `${scopeTag.value}|${complex ? 'c' : 'r'}|${JSON.stringify(pt)}|${JSON.stringify(e.json)}`;
+  const known = numLasting.get(text);
+  if (known) return known;
+  let out: number[];
   try {
     // the base units of physics quantities have fixed values (see units.ts)
     const v = e.subs({ ...UNIT_VALUES, ...pt }).evaluate();
-    return flatten(v.N(), complex);
+    out = flatten(v.N(), complex);
   } catch {
-    return [NaN];
+    out = [NaN];
   }
+  lastingPut(numLasting, text, out);
+  return out;
+}
+
+const INFINITE = new Set(['PositiveInfinity', 'NegativeInfinity', 'ComplexInfinity']);
+const isInfinite = (j: unknown): boolean => (typeof j === 'string' ? INFINITE.has(j) : Array.isArray(j) && j[0] === 'Negate' && isInfinite(j[1]));
+/** The expression inside a function's ["Block", …]. */
+const unblock = (j: unknown): unknown => (Array.isArray(j) && j[0] === 'Block' && j.length === 2 ? unblock(j[1]) : j);
+
+/**
+ * A limit, or an integral that is improper: an infinite bound, or an integrand that is not finite
+ * at a bound. The Compute Engine takes tens to hundreds of milliseconds for each one, so the
+ * checker does not try changed versions of such a line (stepfix.ts).
+ */
+export function isImproper(e: Expr): boolean {
+  let found = false;
+  const walk = (j: unknown) => {
+    if (found || !Array.isArray(j)) return;
+    if (j[0] === 'Limit') {
+      found = true;
+      return;
+    }
+    if (j[0] === 'Integrate' && Array.isArray(j[1]) && j[1][0] === 'Function' && typeof j[1][2] === 'string' && Array.isArray(j[2]) && j[2][0] === 'Limits' && j[2].length === 4) {
+      const [, , lo, hi] = j[2];
+      if (isInfinite(lo) || isInfinite(hi)) {
+        found = true;
+        return;
+      }
+      try {
+        const body = ce.box(unblock(j[1][1]) as Parameters<typeof ce.box>[0]);
+        for (const b of [lo, hi]) {
+          const x = num(ce.box(b as Parameters<typeof ce.box>[0]));
+          if (Number.isFinite(x) && !Number.isFinite(num(body, { [j[1][2]]: x }))) {
+            found = true;
+            return;
+          }
+        }
+      } catch {
+        /* not read: not known to be improper */
+      }
+    }
+    j.slice(1).forEach(walk);
+  };
+  walk(e.json);
+  return found;
+}
+
+/**
+ * A one-sided limit taken from the side where its expression has no real value, while it has one
+ * on the other side: "\lim_{c \to 1^-} \int_c^2 \frac{1}{x\sqrt{x-1}} dx" (the integrand needs x > 1).
+ * The Compute Engine works such a limit out as if from the right side. Only flagged when every
+ * point tried on the written side has no real value and every point on the other side has one.
+ */
+export function wrongSideLimit(e: Expr): { variable: string; point: string; written: 'below' | 'above' } | null {
+  let out: { variable: string; point: string; written: 'below' | 'above' } | null = null;
+  const walk = (j: unknown) => {
+    if (out || !Array.isArray(j)) return;
+    if (j[0] === 'Limit' && Array.isArray(j[1]) && j[1][0] === 'Function' && typeof j[1][2] === 'string' && (j[3] === 1 || j[3] === -1)) {
+      const v = j[1][2];
+      const dir = j[3] as number;
+      try {
+        const at = ce.box(j[2] as Parameters<typeof ce.box>[0]);
+        const a = num(at);
+        if (Number.isFinite(a)) {
+          const body = ce.box(unblock(j[1][1]) as Parameters<typeof ce.box>[0]);
+          // a real value there (the Compute Engine's own numbers: fast numbers may drop a small imaginary part)
+          const real = (x: number) => {
+            try {
+              const n = sym(body.subs({ [v]: ce.number(x) })).N();
+              const re = n.re;
+              return typeof re === 'number' && Number.isFinite(re) && Math.abs(n.im ?? 0) <= 1e-9 * (1 + Math.abs(re));
+            } catch {
+              return false;
+            }
+          };
+          const scale = Math.max(1, Math.abs(a));
+          // not closer: very near the point the engine's numbers lose a small imaginary part
+          const steps = [1e-1, 1e-2, 1e-3].map((d) => d * scale);
+          if (steps.every((d) => !real(a + dir * d)) && steps.every((d) => real(a - dir * d))) {
+            out = { variable: v, point: tex(at), written: dir < 0 ? 'below' : 'above' };
+            return;
+          }
+        }
+      } catch {
+        /* not read: not flagged */
+      }
+    }
+    j.slice(1).forEach(walk);
+  };
+  walk(e.json);
+  return out;
 }
 
 export function num(e: Expr, pt: Record<string, number> = {}): number {

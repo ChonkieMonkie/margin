@@ -87,6 +87,33 @@ export function describe(d: Diagnosis): string {
       return `Not equivalent: before ${m(d.variable)} = ${d.before.map(m).join(', ') || 'no solution'}, now ${m(d.variable)} = ${d.after.map(m).join(', ') || 'no solution'}.`;
     case 'does-not-follow':
       return 'This equation does not follow from the one before.';
+    case 'differential-missing':
+      return `The differential is missing: write ${m(d.expected)}.`;
+    case 'split-integral': {
+      const all = `${m(d.whole[0])} to ${m(d.whole[1])}`;
+      if (d.problem === 'overlap') return `Split integral: the pieces overlap from ${m(d.from)} to ${m(d.to)}. They should meet at one point and together go from ${all}.`;
+      if (d.problem === 'gap') return `Split integral: the pieces leave out ${m(d.from)} to ${m(d.to)}. They should meet at one point and together go from ${all}.`;
+      if (d.problem === 'start') return `Split integral: the first piece should start at ${m(d.to)}, not ${m(d.from)}.`;
+      return `Split integral: the last piece should end at ${m(d.to)}, not ${m(d.from)}.`;
+    }
+    case 'ansatz-impossible':
+      return `No values of ${m(d.names)} make this hold for every ${m(d.variable)}${d.fraction ? ': the form does not fit the denominator' : ''}.`;
+    case 'ansatz-form':
+      return d.problem === 'numerator'
+        ? `Partial fractions: over ${m(d.factor)} the numerator should be ${m(d.expected)}, not ${m(d.got ?? '')}: a factor of degree ${d.degree} needs a numerator of degree ${(d.degree ?? 1) - 1} with ${d.degree} constants.`
+        : `Partial fractions: the form also needs a term over ${m(d.expected)}: a repeated factor needs one term for each power.`;
+    case 'ansatz-value':
+      return `Wrong value: it should be ${m(`${d.name} = ${d.expected}`)}, not ${m(d.got)}.`;
+    case 'ansatz-equation':
+      return d.how === 'factor'
+        ? 'This does not follow from the form above: it is not both of its sides multiplied by the same factor.'
+        : `This does not follow from the form above: with the values of ${m(d.names)} that make it right, the two sides differ.`;
+    case 'limit-point':
+      return `Wrong limit point: ${m(d.variable)} takes the place of the bound ${m(d.bound)}, so it should be ${m(`${d.variable} \\to ${d.expected}`)}, not ${m(`${d.variable} \\to ${d.got}`)}.`;
+    case 'limit-side': {
+      const right = d.written === 'below' ? '+' : '-';
+      return `Limit from the wrong side: the expression is not defined for ${m(d.variable)} just ${d.written} ${m(d.point)}, so it should be ${m(`${d.variable} \\to ${d.point}^{${right}}`)}.`;
+    }
     case 'wrong-solve':
       return d.expected
         ? `Does not follow: expected ${m(`${d.variable} = ${d.expected}`)}.${d.detail && d.detail.kind !== 'not-equal' ? ' ' + describe(d.detail) : ''}`
@@ -104,6 +131,7 @@ export function describe(d: Diagnosis): string {
     case 'undecided':
       return {
         'cannot-read': 'Could not read this line as math. Check the brackets and the commands.',
+        'note-unread': 'Could not read a statement in the substitution note. Write it as t = x^2 + 1, dt = 2x dx or x = 0 ⇒ t = 1.',
         'cannot-evaluate': 'Could not decide this step. Splitting it into two smaller steps often helps.',
         'several-unknowns': 'Could not decide: this needs a solver for several unknowns. Take one step at a time (add or subtract the equations, or solve one for a variable).',
         'solver-failed': 'Could not decide: the equation solver gave no answer. Take one step at a time.',

@@ -256,6 +256,11 @@ export function MathField(props: MathFieldProps) {
           return setLine({ left: g.left - at.left, width: g.width, top: g.bottom - at.top + 1 });
         }
       }
+      // MathLive keeps the places of the symbols from when it last drew them: drop them, so the
+      // places below are where the symbols are now (a card that grew can have moved the field)
+      const inner = (mf as unknown as { _mathfield?: { atomBoundsCache?: Map<string, unknown> } })._mathfield;
+      const fresh = !!inner?.atomBoundsCache;
+      inner?.atomBoundsCache?.clear();
       const r = offsetsOf(mf, latex, spot);
       if (!r) return setLine(null);
       let left = Infinity;
@@ -272,14 +277,15 @@ export function MathField(props: MathFieldProps) {
       // MathLive keeps the places from when it last drew the field, so after the field moved
       // (a line above got taller or shorter) they are off by that move. The first symbol as
       // drawn now tells how much.
-      const b1 = mf.getElementInfo(r[0] + 1)?.bounds;
+      const b1 = fresh ? undefined : mf.getElementInfo(r[0] + 1)?.bounds;
       let dx = 0;
       let dy = 0;
       if (b1) {
         const now = [...(mf.shadowRoot?.querySelectorAll<HTMLElement>('[data-atom-id]') ?? [])]
           .map((e) => e.getBoundingClientRect())
           .filter((x) => Math.abs(x.width - b1.width) < 0.5 && Math.abs(x.height - b1.height) < 0.5);
-        const near = now.sort((a, b) => Math.abs(a.left - b1.left) - Math.abs(b.left - b1.left))[0];
+        const away = (x: DOMRect) => Math.hypot(x.left - b1.left, x.bottom - b1.bottom);
+        const near = now.sort((a, b) => away(a) - away(b))[0];
         if (near) {
           dx = near.left - b1.left;
           dy = near.bottom - b1.bottom;

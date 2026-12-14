@@ -93,6 +93,21 @@ function unfolded(latex: string): string {
   return s ? sideLine(s.piece) : latex;
 }
 
+let measure: CanvasRenderingContext2D | null = null;
+/**
+ * Scrolls a LaTeX box so its caret shows. Moving the caret by script (a completion, Tab to the next
+ * slot) does not scroll the box in WebKit, so the newest text could be hidden past its right edge.
+ */
+function revealCaret(box: HTMLInputElement) {
+  measure ??= document.createElement('canvas').getContext('2d');
+  if (!measure) return;
+  measure.font = getComputedStyle(box).font;
+  const x = measure.measureText(box.value.slice(0, box.selectionEnd ?? box.value.length)).width;
+  const room = 24;
+  if (x - box.scrollLeft > box.clientWidth - room) box.scrollLeft = x - box.clientWidth + room;
+  else if (x - box.scrollLeft < room) box.scrollLeft = Math.max(0, x - room);
+}
+
 /** Is the line at `index` inside a side calculation? */
 function inSide(ls: readonly { latex: string }[], index: number): boolean {
   for (let j = index - 1; j >= 0; j--) {
@@ -257,6 +272,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
     box.focus();
     const at = focusReq.atEnd ? box.value.length : 0;
     box.setSelectionRange(at, at);
+    revealCaret(box);
   }, [focusReq]);
 
   const linesRef = useRef(lines);
@@ -879,6 +895,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
             // Write the new value now, so the caret can be put back right after.
             flushSync(() => setLatex(i, edit.value));
             box.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+            revealCaret(box);
           };
           const menu = complete?.id === line.id ? complete : null;
           if (menu && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
@@ -910,6 +927,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
             if (slot !== null) {
               e.preventDefault();
               box.setSelectionRange(slot, slot);
+              revealCaret(box);
             }
             return;
           }
@@ -950,6 +968,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
                 const edit = applyCompletion(box.value, complete.start, complete.caret, c);
                 flushSync(() => setLatex(i, edit.value));
                 box.setSelectionRange(edit.selectionStart, edit.selectionEnd);
+                revealCaret(box);
                 setComplete(null);
               }}
             >

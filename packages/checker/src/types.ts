@@ -55,6 +55,22 @@ export type Diagnosis =
   | { kind: 'general-solution-missing'; variable: string; missing: string[] }
   | { kind: 'not-equivalent'; variable: string; before: string[]; after: string[] }
   | { kind: 'does-not-follow' }
+  /** "dt = 8x" in a substitution note: right, but the old differential is missing ("dt = 8x\,dx"). */
+  | { kind: 'differential-missing'; expected: string }
+  /** A one-sided limit from the side where the expression is not defined: "c \to 1^-" where it must be "c \to 1^+". */
+  | { kind: 'limit-side'; variable: string; point: string; written: 'below' | 'above' }
+  /** ∫_a^b split into pieces that do not cover a to b exactly once (overlap or gap from `from` to `to`, or a wrong first or last bound). */
+  | { kind: 'split-integral'; whole: [string, string]; problem: 'overlap' | 'gap' | 'start' | 'end'; from: string; to: string }
+  /** A form with unknown constants (partial fractions) that no values of them make right. */
+  | { kind: 'ansatz-impossible'; names: string; variable: string; fraction: boolean }
+  /** A partial fraction form that is not complete: a numerator with too few constants, or a power of a repeated factor left out. */
+  | { kind: 'ansatz-form'; problem: 'numerator' | 'power'; factor: string; expected: string; got?: string; degree?: number }
+  /** A wrong value for a constant of such a form. */
+  | { kind: 'ansatz-value'; name: string; expected: string; got: string }
+  /** An equation for the constants that does not hold with the values that make the form right. */
+  | { kind: 'ansatz-equation'; names: string; how: 'factor' | 'values' }
+  /** A limit that goes to another point than the bound of the integral it replaces. */
+  | { kind: 'limit-point'; variable: string; bound: string; expected: string; got: string }
   | { kind: 'wrong-solve'; variable: string; expected?: string; got: string; detail?: Diagnosis }
   | { kind: 'inequality-turn'; expected: string }
   | { kind: 'inequality-changed'; point: string; holdsBefore: boolean }
@@ -65,6 +81,8 @@ export type Diagnosis =
 
 export type UndecidedReason =
   | 'cannot-read'
+  /** A statement in a substitution note that could not be read (the rest of the line could). */
+  | 'note-unread'
   | 'cannot-evaluate'
   | 'several-unknowns'
   | 'solver-failed'

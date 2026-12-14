@@ -14,15 +14,33 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import pkg from './package.json' with { type: 'json' };
 
 const { version } = pkg;
 
+/**
+ * KaTeX's CSS lists each font as WOFF2, then WOFF and TrueType. Every webview Margin runs in
+ * (WebView2, WKWebView, WebKitGTK) reads WOFF2, so the other two are never loaded: drop them from
+ * the @font-face rules before Vite handles the CSS, and they are not copied into the build.
+ */
+function katexWoff2Only(): Plugin {
+  return {
+    name: 'margin:katex-woff2-only',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!/[\\/]katex[\\/]dist[\\/]katex(\.min)?\.css$/.test(id.split('?')[0])) return null;
+      const out = code.replace(/,\s*url\([^)]*\.(?:woff|ttf)\)\s*format\(["'](?:woff|truetype)["']\)/g, '');
+      if (/\.(?:woff|ttf)\)/.test(out)) this.error('KaTeX CSS still lists a WOFF or TrueType font');
+      return { code: out, map: null };
+    },
+  };
+}
+
 // Tauri expects a fixed port and must not have its Rust folder watched.
 export default defineConfig({
-  plugins: [react()],
+  plugins: [katexWoff2Only(), react()],
   // The app's version and this build, for caches that must be rebuilt when the checker changes
   // (local builds keep the version number of the last release).
   define: {

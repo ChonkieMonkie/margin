@@ -50,6 +50,10 @@ export interface MathFieldProps {
    * is underlined, or the + or − in front of it.
    */
   underline?: { term: string; link?: number; sign?: boolean };
+  /** The selected LaTeX when a piece of the line is selected, null when the selection is empty. */
+  onSelect?: (latex: string | null) => void;
+  /** Keys the editor handles itself (line menu shortcuts, ⌘J …): return true to stop MathLive seeing the key. */
+  onKeyCommand?: (e: KeyboardEvent, inLatexMode: boolean) => boolean;
 }
 
 /** The checker's term as written, and without the spacing and sizing MathLive may write otherwise. */
@@ -97,6 +101,11 @@ export function MathField(props: MathFieldProps) {
     const onInput = () => latest.current.onInput(mf.getValue('latex'));
     const onFocus = () => latest.current.onFocus();
     const onKey = (e: KeyboardEvent) => {
+      if (latest.current.onKeyCommand?.(e, mf.mode === 'latex')) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
       if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         e.stopPropagation();
@@ -147,7 +156,15 @@ export function MathField(props: MathFieldProps) {
       latest.current.onInput(mf.getValue('latex'));
     };
 
+    const onSelection = () => {
+      const pick = mf.selectionIsCollapsed ? '' : mf.getValue(mf.selection, 'latex').trim();
+      latest.current.onSelect?.(pick || null);
+    };
+    const onBlur = () => latest.current.onSelect?.(null);
+
     mf.addEventListener('input', onInput);
+    mf.addEventListener('selection-change', onSelection);
+    mf.addEventListener('blur', onBlur);
     mf.addEventListener('focus', onFocus);
     mf.addEventListener('keydown', onKey, { capture: true });
     mf.addEventListener('move-out', onMoveOut as EventListener);
@@ -161,6 +178,8 @@ export function MathField(props: MathFieldProps) {
     return () => {
       latest.current.register?.(null);
       mf.removeEventListener('input', onInput);
+      mf.removeEventListener('selection-change', onSelection);
+      mf.removeEventListener('blur', onBlur);
       mf.removeEventListener('focus', onFocus);
       mf.removeEventListener('keydown', onKey, { capture: true });
       mf.removeEventListener('move-out', onMoveOut as EventListener);
@@ -301,7 +320,13 @@ export function MathField(props: MathFieldProps) {
   }, [key, value]);
 
   return (
-    <div className="math-field-host" ref={host}>
+    <div
+      className="math-field-host"
+      ref={host}
+      // MathLive's own menu (Insert Matrix, Font Style …) never opens: it gives way to a
+      // right-click that was already handled, and the line's menu is Margin's (M7)
+      onContextMenuCapture={(e) => e.preventDefault()}
+    >
       {line && <span className="where-line" style={{ left: line.left, width: line.width, top: line.top }} aria-hidden="true" />}
     </div>
   );

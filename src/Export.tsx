@@ -21,7 +21,7 @@ import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { children, isLive, titleOf, type Library } from '@margin/library';
 import type { LineResult } from '@margin/checker';
-import { partLabel } from '@margin/library';
+import { isMarker, lineNumbers, partLabel, sideStart } from '@margin/library';
 import { Dialog } from './Dialog';
 import { MathLine, MathText } from './Math';
 import { Mark } from './Marks';
@@ -109,7 +109,9 @@ export function PrintDoc({ job }: { job: PrintJob }) {
   return createPortal(
     <div className="print-doc" aria-hidden="true">
       {job.exercises.map((x, n) => {
-        let k = 0;
+        const nums = lineNumbers(x.lines);
+        // a side calculation's lines are indented under the line they belong to (M7)
+        let side = false;
         return (
           <section key={n} className={`print-ex ${job.opts.perPage && n > 0 ? 'new-page' : ''}`}>
             {x.place && <div className="print-place">{x.place}</div>}
@@ -117,15 +119,18 @@ export function PrintDoc({ job }: { job: PrintJob }) {
             {x.lines.map((latex, i) => {
               const label = partLabel(latex);
               if (label !== null) return <h2 key={i}>Part {label}</h2>;
+              if (isMarker(latex)) {
+                side = sideStart(latex) !== null;
+                return null;
+              }
               if (!latex.trim()) return null;
-              k++;
               const r: LineResult | undefined = x.results?.[i];
               const mark = job.opts.marks && r && !r.task ? r.status : undefined;
               const issue = r && r.status !== 'ok' ? (r.issues.find((s) => s.severity === r.status) ?? r.issues[0]) : undefined;
               const fix = r?.status === 'error' ? r.issues.find((s) => s.correct)?.correct : undefined;
               return (
-                <div key={i} className="print-line">
-                  <span className="print-num">{k}</span>
+                <div key={i} className={`print-line ${side ? 'side' : ''}`}>
+                  <span className="print-num">{nums[i]}</span>
                   <span className="print-mark">{mark && <Mark status={mark} size={16} />}</span>
                   <div className="print-body">
                     <MathLine latex={latex} />

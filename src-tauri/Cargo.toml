@@ -16,7 +16,7 @@
 
 [package]
 name = "margin"
-version = "0.7.0"
+version = "0.8.0"
 description = "Checks math solutions line by line, locally"
 license = "GPL-3.0-or-later"
 edition = "2021"
@@ -44,3 +44,7 @@ sha2 = "0.11"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 flate2 = "1"
 tar = "0.4"
+
+# One Margin at a time: starting it again brings the open window forward (M7).
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+tauri-plugin-single-instance = "2"

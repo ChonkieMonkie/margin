@@ -33,7 +33,7 @@ import {
   hasPM,
   branches,
 } from './engine';
-import { parseLine, plainFunctions, type BoxItem, type ParsedLine, type Segment } from './parse';
+import { noteItems, parseLine, plainFunctions, type BoxItem, type ParsedLine, type Segment } from './parse';
 import { antiderivativeDiagnosis, bracketVariable, diagnose, equationRelation, solutions, substitutionDiagnosis } from './diagnose';
 import { describe } from './describe';
 import { hint } from './hints';
@@ -189,8 +189,11 @@ function oneUnknown(L: ParsedLine): boolean {
   return L.kind === 'chain' && L.segments.length === 2 && allVars(sym(L.segments[0].value), sym(L.segments[1].value)).length === 1;
 }
 
-/** Check the statements in a substitution box against the substitution itself. */
-function checkBox(box: BoxItem[], subs: SubstitutionMap, issues: Issue[], notes: Note[]): void {
+/**
+ * Check the statements in a substitution box against the substitution itself. `decided` counts
+ * the differentials and limits that could be compared (right or wrong).
+ */
+function checkBox(box: BoxItem[], subs: SubstitutionMap, issues: Issue[], notes: Note[], decided = { n: 0 }): void {
   for (const item of box) {
     if (item.kind === 'substitution') {
       subs[item.variable] = item.value;
@@ -214,7 +217,9 @@ function checkBox(box: BoxItem[], subs: SubstitutionMap, issues: Issue[], notes:
         cmpSubs = { [item.wrt]: h };
       }
       if (!expected) continue;
-      if (identical(item.factor, expected, { subs: cmpSubs }) === false) {
+      const same = identical(item.factor, expected, { subs: cmpSubs });
+      if (same !== null) decided.n++;
+      if (same === false) {
         issues.push(
           issue('error', {
             kind: 'substitution-note-wrong',
@@ -229,14 +234,18 @@ function checkBox(box: BoxItem[], subs: SubstitutionMap, issues: Issue[], notes:
       const h = subs[item.fromVar];
       if (g && allVars(g).includes(item.fromVar)) {
         const expected = g.subs({ [item.fromVar]: item.fromValue }).evaluate();
-        if (identical(expected, item.toValue) === false) {
+        const same = identical(expected, item.toValue);
+        if (same !== null) decided.n++;
+        if (same === false) {
           issues.push(
             issue('error', { kind: 'substitution-note-wrong', text: item.raw, expected: `${item.toVar} = ${tex(expected.simplify())}` }),
           );
         }
       } else if (h && allVars(h).includes(item.toVar)) {
         const back = h.subs({ [item.toVar]: item.toValue }).evaluate();
-        if (identical(back, item.fromValue) === false) {
+        const same = identical(back, item.fromValue);
+        if (same !== null) decided.n++;
+        if (same === false) {
           issues.push(
             issue('error', { kind: 'substitution-note-wrong', text: item.raw, expected: `${item.fromVar} = ${tex(back.simplify())}` }),
           );
@@ -617,6 +626,40 @@ export interface CheckOptions {
    * never read as a step from them (and their results are left out by the caller).
    */
   context?: number;
+}
+
+/**
+ * The substitution notes in a side calculation (M7), each on a line of its own: "t = x^2 + 1",
+ * then "dt = 2x\,dx" and "x = 0 \Rightarrow t = 1, x = 1 \Rightarrow t = 2", checked against
+ * the substitutions written on the lines above, as the statements in a substitution box are.
+ * null for a line that is not such a note, and for a note with nothing to check: a substitution
+ * only says what a letter stands for, and a differential or limit of a letter with no
+ * substitution above cannot be decided.
+ */
+export function checkNotes(lines: string[]): (LineResult | null)[] {
+  ce.pushScope();
+  try {
+    const subs: SubstitutionMap = {};
+    return lines.map((raw) => {
+      const t0 = performance.now();
+      const items = noteItems(raw);
+      if (!items) return null;
+      const issues: Issue[] = [];
+      const decided = { n: 0 };
+      checkBox(items, subs, issues, [], decided);
+      const checks = items.filter((i) => i.kind === 'differential' || i.kind === 'limit').length;
+      if (!checks || (!decided.n && !issues.length)) return null;
+      for (const i of issues) {
+        const h = hint(i.diagnosis, {});
+        if (h) i.hint = h;
+      }
+      // some of the statements could not be compared: never "right" on what was not checked
+      if (!issues.length && decided.n < checks) issues.push(issue('unknown', { kind: 'undecided', reason: 'cannot-read' }));
+      return { line: raw, status: worst(issues), issues, notes: [], ms: performance.now() - t0 };
+    });
+  } finally {
+    ce.popScope();
+  }
 }
 
 export function check(lines: string[], opts: CheckOptions = {}): LineResult[] {

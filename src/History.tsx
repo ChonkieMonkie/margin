@@ -19,7 +19,7 @@
 // text is at the top. Versions are only read here: restoring adds a new one (store.restore).
 
 import { useEffect, useState } from 'react';
-import { parseStatus, partLabel, type Mark as LibraryMark } from '@margin/library';
+import { isMarker, lineNumbers, parseStatus, type Mark as LibraryMark } from '@margin/library';
 import { backend, type StoredVersion } from './library/backend';
 import { checkLines } from './checkClient';
 import { Icon, Mark } from './Marks';
@@ -60,11 +60,11 @@ const summaries = new Map<number, string>();
 async function summarise(v: StoredVersion): Promise<string> {
   const lines = versionLines(v);
   const { results } = await checkLines(lines);
-  let n = 0;
+  const nums = lineNumbers(lines);
   let unknown = '';
   for (let i = 0; i < lines.length; i++) {
-    if (partLabel(lines[i]) !== null) continue;
-    n++;
+    if (isMarker(lines[i])) continue;
+    const n = nums[i];
     const r = lines[i].trim() ? results[i] : undefined;
     const issue = r?.issues.find((x) => x.severity === 'error');
     if (r?.status === 'error' && issue) return `Line ${n}: ${mistakeName(issue.diagnosis.kind).replace(/^A /, 'a ').replace(/^An /, 'an ').replace(/^The /, 'the ')}`;
@@ -74,7 +74,7 @@ async function summarise(v: StoredVersion): Promise<string> {
 }
 
 const countLines = (v: StoredVersion) => {
-  const n = versionLines(v).filter((l) => l.trim() && partLabel(l) === null).length;
+  const n = versionLines(v).filter((l) => l.trim() && !isMarker(l)).length;
   return n === 1 ? '1 line' : `${n} lines`;
 };
 

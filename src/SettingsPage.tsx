@@ -142,7 +142,7 @@ export function SettingsPage({ settings, update, openTests, library, mistakesSin
       <Updates settings={settings} update={update} />
 
       <section>
-        <h2>Test suite</h2>
+        <h2>Debug</h2>
         <div className="setting">
           <div>
             <div className="setting-name">Run the checker's test suite</div>
@@ -151,6 +151,22 @@ export function SettingsPage({ settings, update, openTests, library, mistakesSin
           <button className="quiet" onClick={openTests}>
             Open
           </button>
+        </div>
+        <div className="setting">
+          <div>
+            <div className="setting-name" id="timings-label">Show check timings</div>
+            <div className="setting-help">Shows how long the last check took, under the exercise.</div>
+          </div>
+          <label className="switch">
+            <input
+              type="checkbox"
+              role="switch"
+              aria-labelledby="timings-label"
+              checked={settings.showTimings}
+              onChange={(e) => update({ showTimings: e.target.checked })}
+            />
+            <span className="track" aria-hidden="true" />
+          </label>
         </div>
       </section>
 

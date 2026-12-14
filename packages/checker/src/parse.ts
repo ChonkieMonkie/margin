@@ -502,6 +502,24 @@ function parseBoxItem(piece: string): BoxItem | null {
   return null;
 }
 
+/**
+ * A line that is only substitution statements, as in a side calculation (M7): "t = x^2 + 1",
+ * "dt = 2x\,dx", "x = 0 \Rightarrow t = 1, x = 1 \Rightarrow t = 2". null when any piece is
+ * something else, so the line is read as math as usual.
+ */
+export function noteItems(raw: string): BoxItem[] | null {
+  const s = clean(raw);
+  if (!s || /^(=|\\approx)/.test(s)) return null;
+  const items: BoxItem[] = [];
+  for (const piece of splitTopLevel(s, /\\\\|(?<!\\),|(?<!\\);|\\q?quad/)) {
+    if (!piece.trim()) continue;
+    const item = parseBoxItem(piece);
+    if (!item) return null;
+    items.push(item);
+  }
+  return items.length ? items : null;
+}
+
 /** A relation sign that makes a piece a condition (not "="). */
 const COND_REL = /\\(?:le|leq|leqslant|ge|geq|geqslant|ne|neq|lt|gt|in)(?![a-zA-Z])|<|>/;
 

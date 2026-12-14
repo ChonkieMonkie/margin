@@ -18,7 +18,7 @@
 // marks as check and cross (pifont) and the checker's notes as text. Pure: no UI, no files.
 
 import type { LineResult } from '@margin/checker';
-import { partLabel } from '@margin/library';
+import { isSideEnd, partLabel, sideStart } from '@margin/library';
 
 export interface ExportOptions {
   /** The marks and the checker's notes. */
@@ -87,10 +87,25 @@ export function toTex(exercises: readonly ExportExercise[], opts: ExportOptions,
     out.push('', `\\section*{${texText(x.title)}}`);
     if (x.place) out.push(`\\emph{${texText(x.place)}}`, '');
     let rows: string[] = [];
+    // a side calculation (M7): its own align*, under a small heading, after the line it belongs to
+    let side = false;
     x.lines.forEach((latex, i) => {
+      if (sideStart(latex) !== null) {
+        out.push(...block(rows), '\\begin{quote}\\small\\emph{Side calculation}');
+        rows = [];
+        side = true;
+        return;
+      }
+      if (isSideEnd(latex)) {
+        if (side) out.push(...block(rows), '\\end{quote}');
+        rows = [];
+        side = false;
+        return;
+      }
       const label = partLabel(latex);
       if (label !== null) {
-        out.push(...block(rows), `\\subsection*{Part ${texText(label)}}`);
+        out.push(...block(rows), ...(side ? ['\\end{quote}'] : []), `\\subsection*{Part ${texText(label)}}`);
+        side = false;
         rows = [];
         return;
       }
@@ -106,7 +121,7 @@ export function toTex(exercises: readonly ExportExercise[], opts: ExportOptions,
       const fix = r?.status === 'error' ? r.issues.find((k) => k.correct)?.correct : undefined;
       if (opts.correct && fix) rows.push(`&= ${plainMath(fix)} && \\text{correct step}`);
     });
-    out.push(...block(rows));
+    out.push(...block(rows), ...(side ? ['\\end{quote}'] : []));
   });
   out.push('', '\\end{document}', '');
   return out.join('\n');

@@ -48,6 +48,16 @@ describe('toTex', () => {
     expect(tex).toContain('&& \\text{correct step}');
   });
 
+  it('puts a side calculation in its own block, without its markers', () => {
+    const tex = toTex([{ title: 'A', place: '', lines: ['x + 2 \\cdot 3', '%side 2 \\cdot 3', '2 \\cdot 3', '= 6', '%endside', '= x + 6'] }], { ...OPTS, marks: false }, 'A');
+    expect(tex).not.toContain('%side');
+    expect(tex).not.toContain('endside');
+    expect(tex.indexOf('\\emph{Side calculation}')).toBeGreaterThan(tex.indexOf('x + 2'));
+    expect(tex.match(/\\begin\{quote\}/g)).toHaveLength(1);
+    expect(tex.match(/\\end\{quote\}/g)).toHaveLength(1);
+    expect(tex.indexOf('&= x + 6')).toBeGreaterThan(tex.indexOf('\\end{quote}'));
+  });
+
   it('starts each part with a heading and each exercise on a new page', () => {
     const tex = toTex(
       [

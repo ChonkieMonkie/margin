@@ -195,6 +195,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
+          # no pnpm in this job: without this, setup-node looks for pnpm to cache and fails (v0.7.0)
+          package-manager-cache: false
 
       - name: Write latest.json from the uploaded update files
         env:

@@ -556,3 +556,225 @@ export function combineLines(exercises: readonly { lines: readonly string[]; sta
   lines.push('');
   return { lines, marks };
 }
+
+/*
+ * Side calculations (M7): a short chain worked out on its own, under the line it belongs to.
+ * Stored among the exercise's lines as LaTeX comments, like parts: a "%side" line right after
+ * the line it belongs to, its own lines, then "%endside". "%side <piece>" when it was started
+ * from a piece of that line (the piece as it is written there); "%side" alone for a free one;
+ * "%side:folded" when it is folded. A side calculation never holds another one or a part.
+ */
+const SIDE = /^%side(:folded)?(?:\s+(.*))?$/;
+export const SIDE_END = '%endside';
+
+/** The piece and folded state if this line starts a side calculation, else null. */
+export function sideStart(line: string): { piece: string; folded: boolean } | null {
+  const m = SIDE.exec(line.trim());
+  return m ? { piece: (m[2] ?? '').trim(), folded: m[1] !== undefined } : null;
+}
+export const isSideEnd = (line: string) => line.trim() === SIDE_END;
+export const sideLine = (piece: string, folded = false) => `%side${folded ? ':folded' : ''}${piece.trim() ? ` ${piece.trim()}` : ''}`;
+/** Part headings and the side calculations' start and end lines: lines that are not written math. */
+export const isMarker = (line: string) => partLabel(line) !== null || sideStart(line) !== null || isSideEnd(line);
+
+export interface SideBlock {
+  /** Index of the "%side" line. */
+  start: number;
+  /** Index of the "%endside" line. */
+  end: number;
+  /** The line it belongs to (the written line just before it), or -1. */
+  parent: number;
+  piece: string;
+  folded: boolean;
+  /** Indexes of its lines. */
+  lines: number[];
+}
+
+/** The side calculations of an exercise, in order. Expects shaped lines (`shapeLines`). */
+export function sideBlocks(lines: readonly string[]): SideBlock[] {
+  const out: SideBlock[] = [];
+  let open: SideBlock | null = null;
+  lines.forEach((l, i) => {
+    const s = sideStart(l);
+    if (s && !open) {
+      // the written line before it, past other side calculations of the same line
+      let parent = i - 1;
+      while (parent >= 0 && (sideStart(lines[parent]) !== null || isSideEnd(lines[parent]))) {
+        if (isSideEnd(lines[parent])) while (parent >= 0 && sideStart(lines[parent]) === null) parent--;
+        parent--;
+      }
+      open = { start: i, end: -1, parent: parent >= 0 && partLabel(lines[parent]) === null ? parent : -1, piece: s.piece, folded: s.folded, lines: [] };
+    } else if (open && isSideEnd(l)) {
+      open.end = i;
+      out.push(open);
+      open = null;
+    } else if (open) open.lines.push(i);
+  });
+  return out;
+}
+
+/**
+ * Puts stored lines in the shape the editor and the checker expect: every side calculation is
+ * closed before the next part or the end and has at least one line; a "%side" inside one and a
+ * stray "%endside" are dropped; every part has at least one line. Nothing written is lost.
+ */
+export function shapeLines(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  let inSide = false;
+  const close = () => {
+    if (!inSide) return;
+    if (sideStart(out[out.length - 1]) !== null) out.push('');
+    out.push(SIDE_END);
+    inSide = false;
+  };
+  for (const l of lines) {
+    if (partLabel(l) !== null) {
+      close();
+      out.push(l);
+    } else if (sideStart(l) !== null) {
+      if (!inSide) {
+        out.push(l);
+        inSide = true;
+      }
+    } else if (isSideEnd(l)) close();
+    else out.push(l);
+  }
+  close();
+  // a part with no line of its own gets one to write in
+  const shaped: string[] = [];
+  out.forEach((l, i) => {
+    shaped.push(l);
+    if (partLabel(l) !== null && (i === out.length - 1 || partLabel(out[i + 1]) !== null)) shaped.push('');
+  });
+  return shaped.length ? shaped : [''];
+}
+
+/** Scans LaTeX at the top level (outside braces and brackets), calling `at` for each character there. */
+function topLevel(latex: string, at: (ch: string, i: number) => void): void {
+  let depth = 0;
+  for (let i = 0; i < latex.length; i++) {
+    const ch = latex[i];
+    if (latex.startsWith('\\left', i) && !/[a-zA-Z]/.test(latex[i + 5] ?? '')) {
+      depth++;
+      i += 5;
+      continue;
+    }
+    if (latex.startsWith('\\right', i) && !/[a-zA-Z]/.test(latex[i + 6] ?? '')) {
+      depth--;
+      i += 6;
+      continue;
+    }
+    if (ch === '\\') {
+      // a command name, or an escaped character
+      const m = /^\\([a-zA-Z]+|.)/.exec(latex.slice(i));
+      i += (m?.[0].length ?? 1) - 1;
+      continue;
+    }
+    if (ch === '{' || ch === '(' || ch === '[') depth++;
+    else if (ch === '}' || ch === ')' || ch === ']') depth--;
+    else if (depth === 0) at(ch, i);
+  }
+}
+
+const RELATION = /^\s*(=|\\Leftrightarrow|\\Rightarrow|\\iff|\\implies|\\approx|\\le(?:q)?\b|\\ge(?:q)?\b|<|>|\\lt\b|\\gt\b|\\neq?\b)/;
+/** The line starts with a relation (=, ⇔, ⇒, ≈, ≤ …): it goes on from the line before. */
+export const startsWithRelation = (latex: string) => RELATION.test(latex);
+
+/** The piece without one pair of outer brackets that hold all of it: "\left(a+b\right)" → "a+b". */
+export function unwrapPiece(piece: string): string {
+  const p = piece.trim();
+  const pairs: [string, string][] = [
+    ['\\left(', '\\right)'],
+    ['\\left[', '\\right]'],
+    ['(', ')'],
+    ['[', ']'],
+  ];
+  for (const [open, close] of pairs) {
+    if (!p.startsWith(open) || !p.endsWith(close)) continue;
+    const inner = p.slice(open.length, p.length - close.length);
+    // the brackets must belong together: nothing of the inside reaches outside them
+    let depth = 0;
+    let ok = true;
+    for (const ch of inner.replace(/\\left|\\right/g, '')) {
+      if (ch === '(' || ch === '[' || ch === '{') depth++;
+      else if (ch === ')' || ch === ']' || ch === '}') depth--;
+      if (depth < 0) ok = false;
+    }
+    if (ok && depth === 0 && inner.trim()) return inner.trim();
+  }
+  return p;
+}
+
+/** Where `piece` is written in `line`, spaces ignored: [start, end) in `line`, or null. */
+export function findPiece(line: string, piece: string): [number, number] | null {
+  const chars = [...piece.replace(/\s+/g, '')];
+  if (!chars.length) return null;
+  const re = new RegExp(chars.map((c) => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'));
+  const m = re.exec(line);
+  return m ? [m.index, m.index + m[0].length] : null;
+}
+
+/**
+ * "Put into line N" (user, 2026-12-14): line N again, with the piece the side calculation was
+ * started from replaced by its result, the right-hand side of its last line. Null when the
+ * piece is no longer in line N or the last line has no "= …" yet.
+ */
+export function putInto(parent: string, piece: string, last: string): string | null {
+  // the result: what follows the last top-level "=" of the last line
+  let eq = -1;
+  topLevel(last, (ch, i) => {
+    if (ch === '=') eq = i;
+  });
+  if (eq < 0) return null;
+  const value = last.slice(eq + 1).trim();
+  const at = findPiece(parent, piece);
+  if (!value || !at) return null;
+  const inner = unwrapPiece(piece);
+  let put: string;
+  if (inner !== piece.trim()) {
+    // the piece had its own brackets: keep them around the result
+    const p = piece.trim();
+    const open = p.slice(0, p.indexOf(inner));
+    const close = p.slice(p.indexOf(inner) + inner.length);
+    put = `${open}${value}${close}`;
+  } else {
+    let sum = false;
+    topLevel(value, (ch, i) => {
+      if ((ch === '+' || ch === '-') && i > 0) sum = true;
+    });
+    const before = parent.slice(0, at[0]).trimEnd();
+    const after = parent.slice(at[1]).trimStart();
+    const joined = /[-*/^]$|\\cdot$|\\times$/.test(before) || /^[*/^]|^\\cdot|^\\times/.test(after) || /^[a-zA-Z0-9({\\]/.test(after);
+    const negative = value.startsWith('-') && before !== '' && !/(=|\(|\\left\(|\{)$/.test(before);
+    put = (sum && joined) || negative ? `\\left(${value}\\right)` : value;
+  }
+  const line = `${parent.slice(0, at[0])}${put}${parent.slice(at[1])}`;
+  if (startsWithRelation(line)) return line;
+  // a line that was the start of the chain: an expression goes on with "=", an equation stays one
+  let rel = false;
+  topLevel(line, (ch) => {
+    if (ch === '=' || ch === '<' || ch === '>') rel = true;
+  });
+  return rel ? line : `= ${line}`;
+}
+
+/**
+ * The number shown beside each line: written lines 1, 2, 3 …; a side calculation's lines 3.1,
+ * 3.2 … after the line it belongs to (or 0.1 … before any line); "" for part headings and markers.
+ */
+export function lineNumbers(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  let n = 0;
+  let side = -1;
+  for (const l of lines) {
+    if (partLabel(l) !== null || isSideEnd(l)) {
+      if (isSideEnd(l)) side = -1;
+      out.push('');
+    } else if (sideStart(l) !== null) {
+      side = 0;
+      out.push('');
+    } else if (side >= 0) out.push(`${n}.${++side}`);
+    else out.push(String(++n));
+  }
+  return out;
+}

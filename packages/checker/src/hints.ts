@@ -87,6 +87,8 @@ export function hint(d: Diagnosis, ctx: HintContext = {}): string | undefined {
     case 'substitution-integrand':
       return 'Every x in the integrand must be written in the new variable.';
     case 'substitution-note-wrong':
+      // a limit ("x = 1 ⇒ t = 2") or a differential ("dt = 2x dx")
+      if (/\\(?:Rightarrow|implies|Longrightarrow|to|rightarrow|mapsto)(?![a-zA-Z])/.test(d.text)) return 'Put the old limit into the substitution: if u = g(x), then x = a gives u = g(a).';
       return 'Differentiate the substitution: if u = g(x), then du = g′(x) dx.';
     case 'condition-negative':
       return 'Rules such as √(x²) = x or ln(ab) = ln a + ln b only hold for positive values: say when the step holds.';

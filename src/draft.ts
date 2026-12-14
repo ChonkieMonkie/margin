@@ -41,10 +41,12 @@ export interface Settings {
   ai: AiSettings;
   /** Look for a new version at start and every six hours (M4). Optional in saved data: on by default. */
   autoUpdate: boolean;
+  /** Debug: "Checked in … ms" under the exercise (user, 2026-12-14: off by default). Optional in saved data. */
+  showTimings: boolean;
 }
 
 export const TRASH_DAYS = [7, 14, 30, 60, 90];
-const DEFAULTS: Settings = { autoCheck: false, practice: false, theme: 'system', autosave: true, trashDays: 30, ai: AI_DEFAULTS, autoUpdate: true };
+const DEFAULTS: Settings = { autoCheck: false, practice: false, theme: 'system', autosave: true, trashDays: 30, ai: AI_DEFAULTS, autoUpdate: true, showTimings: false };
 
 export function loadSettings(): Settings {
   try {
@@ -58,6 +60,7 @@ export function loadSettings(): Settings {
       trashDays: typeof d.trashDays === 'number' && TRASH_DAYS.includes(d.trashDays) ? d.trashDays : DEFAULTS.trashDays,
       ai: readAiSettings(d.ai),
       autoUpdate: d.autoUpdate !== false,
+      showTimings: d.showTimings === true,
     };
   } catch {
     return { ...DEFAULTS };

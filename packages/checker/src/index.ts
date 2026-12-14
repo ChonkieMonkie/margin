@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-export { check, type CheckOptions } from './check';
+export { check, checkNotes, type CheckOptions } from './check';
 export { describe } from './describe';
 export { hint } from './hints';
 export { buildsOnError } from './follow';

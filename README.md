@@ -23,7 +23,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/readme/hero-dark.png">
-    <img src="docs/readme/hero-light.png" width="900" alt="Margin checking an integration by parts, one step per line. Lines 1 and 2 have blue ticks. Line 3 has a red cross and the note: Sign error: the term minus the integral of 2 cos x dx should be plus that integral, with the correct step written out and the changed part highlighted. Line 4 has a tick with the note: Follows from line 3, which has an error. The sidebar shows the folders Calculus I, Chapter 6 · Integrals, Linear Algebra and Mechanics.">
+    <img src="docs/readme/hero-light.png" width="900" alt="Margin checking an integration by parts, one step per line, with the line numbers and marks in the margin. Lines 1 and 2 have blue ticks. Line 3 has a red cross and a card: Sign error. The term minus the integral of 2 cos x dx should be plus that integral, with the correct step written out and the changed sign highlighted, and the buttons Use it and Why?. Line 4 has a tick and the note: follows from 3. At the top: 1 error · line 3. The sidebar shows the course Calculus I with the chapters Derivatives and Integrals, each exercise with its mark, and the folders Linear Algebra and Mechanics.">
   </picture>
 </p>
 
@@ -43,12 +43,23 @@ You have spent an hour on an exercise, your answer does not match the book, and 
 - **Algebra:** expanding, factoring, fractions, powers, roots, logarithms, complex numbers.
 - **Equations and inequalities:** solved step by step, with lost or extra solutions flagged. Systems of equations, absolute values, and conditions such as `x \neq 0` written on a line.
 - **Derivatives:** `f'(x)`, `\frac{d}{dx}`, product, quotient and chain rules.
-- **Integrals:** antiderivatives (including a missing `+ C`), definite integrals, `[F]_a^b`, integration by parts, and substitution notes such as `[t = x^2+1,\ dt = 2x\,dx]`.
+- **Integrals:** antiderivatives (including a missing `+ C`), definite integrals, `[F]_a^b`, integration by parts, and substitution notes such as `[t = x^2+1,\ dt = 2x\,dx]`, on the line or in a side calculation.
 - **Functions:** define `f(x) = …` once and use `f'(x)`, `f(3)` or an antiderivative on later lines.
 - **Limits, matrices and determinants.**
 - **Physics:** numbers with units (`3\,\mathrm{m/s}`), converted to SI and compared; given values such as `m = 2,\ v = 3`; rounded answers with `\approx`.
 
-You type math directly, as in a math editor, or as LaTeX in the box under each line.
+You type math directly, as in a math editor, or as LaTeX in the strip under the line you are on (`\` brings it up, Esc hides it). Right-click a line for its menu (insert a line above, move it, copy it as LaTeX, start a new part there …), and press ⌘/ (Ctrl+/ on Windows and Linux) for every key.
+
+## Side calculations
+
+Sometimes one piece of a long line needs its own working: a substitution, a sum of fractions, a derivative. Select the piece and press ⌘J (Ctrl+J) (or right-click the line and choose **Side calculation**), and work it out in a block under the line, numbered 3.1, 3.2 … Every step in it is checked like any other line, and so are substitution notes such as `t = x^2+1`, `dt = 2x\,dx` and the new limits. When it is all right, **Put into line 4** writes the next line for you, with your result in place of the piece. A side calculation can be folded away, and its mistakes count in Mistakes like any other.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/side-dark.png">
+    <img src="docs/readme/side-light.png" width="900" alt="Margin with a definite integral of 2x times (x squared plus 1) cubed from 0 to 1. Under line 1 a tinted block, Side calculation beside line 1, works out the substitution: 1.1 t = x squared plus 1, 1.2 dt = 2x dx with a tick, 1.3 x = 0 gives t = 1, x = 1 gives t = 2 with a tick. The main lines go on: the integral of t cubed from 1 to 2, then t to the fourth over 4 from 1 to 2, then 15 over 4, all with ticks. At the top: All correct.">
+  </picture>
+</p>
 
 ## Help when you are stuck
 
@@ -56,11 +67,21 @@ You type math directly, as in a math editor, or as LaTeX in the box under each l
 - **Practice mode** shows only the cross at first. Ask for a hint, then the reason, then the correct step, one at a time.
 - **Explain more** (optional, off by default) asks a language model to explain the step in plain words. Pick one in Settings: Claude or ChatGPT with your own API key, a server on your own computer such as [LM Studio](https://lmstudio.ai) or [Ollama](https://ollama.com), or the built-in model, a small model that runs inside Margin with [llama.cpp](https://github.com/ggml-org/llama.cpp) after a one-time download. The checker still decides what is right; the model only explains.
 
+## Learn from your mistakes
+
+The **Mistakes** page collects every mistake Margin has found in your checks: by kind (a wrong sign, a missing + C, a wrong factor …) and by the step it happened in (integration by parts, the chain rule, expanding a bracket …), with how often and when. Under each one are your own wrong lines, what was wrong marked in red, and the right step under it, with a link to the exercise. Pick a course, or the last 30 or 90 days, and see what to practise before the exam. It is built from the checks you have already made, so it works from the first day.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/readme/mistakes-dark.png">
+    <img src="docs/readme/mistakes-light.png" width="900" alt="The Mistakes page, Your mistakes. A banner: Most common: a wrong sign, often in product rule, 5 times in 5 exercises, with the rule to check the signs. Below it, A wrong sign, 5 times: five of the user's wrong lines, each with the wrong sign underlined in red, the right line under it marked should be, and a link such as Exercise 6.12, Today. Then A wrong factor, chain rule, once. Filters at the top: All courses, and 30 days, 90 days or All.">
+  </picture>
+</p>
+
 ## Your exercises
 
 - Folders for courses and chapters, and exercises with parts (a, b, c …), each checked on its own.
 - Autosave, with earlier versions kept. The history of an exercise shows every version and check, and any of them can be restored.
-- **Mistakes:** your most common mistakes, by kind and by step (a sign in integration by parts, a missing + C …), per course, with your own wrong lines next to the right ones.
 - Export an exercise or a folder to PDF or to a LaTeX file.
 - A Trash that you can restore from.
 - Bookmark an exercise to come back to it later.

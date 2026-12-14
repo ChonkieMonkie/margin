@@ -408,7 +408,7 @@ export function App() {
           <div className="toolbar" ref={setToolbar} />
           {page === 'editor' && exercise && (
             <button className="tool history-toggle" onClick={() => setHistoryOpen((o) => !o)} aria-pressed={historyOpen} title="Earlier versions and checks of this exercise">
-              <Icon name="clock" /> History
+              <Icon name="clock" /> <span className="long">History</span>
             </button>
           )}
           {page === 'editor' && exercise && !settings.autosave && (
@@ -477,6 +477,8 @@ export function App() {
                     focusTitle={fresh === exercise.id}
                     onChange={onChange}
                     onChecked={onChecked}
+                    showTimings={settings.showTimings}
+                    onExport={() => setExportFor(exercise.id)}
                   />
                 )}
               </div>
@@ -608,8 +610,9 @@ function SaveState({ autosave, unsaved, saving }: { autosave: boolean; unsaved: 
     );
   if (autosave && (unsaved || saving)) return <span className="save-state">Saving…</span>;
   return (
-    <span className="save-state">
-      <Icon name="check" size={14} /> Saved
+    <span className="save-state" title="Saved">
+      <Icon name="check" size={14} />
+      <span className="sr-only">Saved</span>
     </span>
   );
 }

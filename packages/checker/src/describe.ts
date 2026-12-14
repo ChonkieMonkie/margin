@@ -65,7 +65,7 @@ export function describe(d: Diagnosis): string {
     case 'substitution-integrand':
       return `The new integrand does not match: substituted back it gives ${m(d.backSubstituted)}, but it should give ${m(d.expected)}.`;
     case 'substitution-note-wrong':
-      return `In the substitution, ${m(d.text)} is wrong; it should be ${m(d.expected)}.`;
+      return `Wrong substitution: ${m(d.text)} should be ${m(d.expected)}.`;
     case 'condition-negative':
       if (d.given) return `Still fails for some values with ${m(d.given)}${d.suggest ? `: try ${m(d.suggest)}` : ''}.`;
       return `Only true for some values: it fails for negative values. Add a condition, such as ${m(d.suggest ?? 'x \\ge 0')}.`;

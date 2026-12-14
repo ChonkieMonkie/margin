@@ -18,18 +18,8 @@ if ($Msi) {
 }
 if ($Exe) {
     New-Item -ItemType Directory -Force (Split-Path $bin) | Out-Null
-    $bytes = [IO.File]::ReadAllBytes((Resolve-Path $Exe).Path)
-    # Tauri writes the installer type into the exe, and Margin's updater downloads
-    # that type. "NSS" means the setup .exe (per user, no administrator prompt)
-    # instead of the MSI, so this is the same margin.exe as in the official setup.exe.
-    $text = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
-    $mark = '__TAURI_BUNDLE_TYPE_VAR_'
-    $at = $text.IndexOf($mark, [StringComparison]::Ordinal)
-    if ($at -lt 0 -or $text.IndexOf($mark, $at + 1, [StringComparison]::Ordinal) -ge 0) { throw 'Expected exactly one Tauri bundle type in margin.exe.' }
-    $now = $text.Substring($at + $mark.Length, 3)
-    if ($now -notin 'MSI', 'NSS', 'UNK') { throw "Unknown Tauri bundle type '$now'." }
-    [Text.Encoding]::ASCII.GetBytes('NSS').CopyTo($bytes, $at + $mark.Length)
-    [IO.File]::WriteAllBytes($bin, $bytes)
+    # Not Copy-Item: it fails when -Exe is bin\margin.exe itself.
+    [IO.File]::WriteAllBytes($bin, [IO.File]::ReadAllBytes((Resolve-Path $Exe).Path))
 }
 if ($unpack) { Remove-Item $unpack -Recurse -Force }
 

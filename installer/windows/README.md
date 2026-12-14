@@ -48,12 +48,14 @@ The result is `Output\Margin_<version>_x64-setup.exe`. The version comes from ma
 
 ## Updates from inside Margin
 
-Margin downloads its updates from `latest.json` in the newest GitHub release. `build.ps1` marks
-margin.exe as the setup.exe type, so it uses the `windows-x86_64-nsis` entry and starts that file
-with `/P /R /UPDATE`.
+Margin downloads its updates from `latest.json` in the newest GitHub release. Release builds are made
+with `tauri build --no-bundle`, so margin.exe has no installer type and uses the `windows-x86_64`
+entry. The updater sees that the download is an .exe and starts it with `/P /R /UPDATE`.
 
 The release workflow uploads `Margin_<version>_x64-setup.exe` with its updater signature
 (`pnpm tauri signer sign`), and `scripts/release-manifest.mjs` points `windows-x86_64`,
-`windows-x86_64-nsis` and `windows-x86_64-msi` in `latest.json` at it. Copies from the old
+`windows-x86_64-nsis` and `windows-x86_64-msi` in `latest.json` at it. Copies installed with the MSI,
+the old `x64-setup.exe` or Margin 0.7.0's setup look up the `-msi` or `-nsis` entry first, so all three
+stay. Copies from the old
 `x64-setup.exe` move over with their next update without a question; copies from the MSI too,
 and Windows asks for permission once.

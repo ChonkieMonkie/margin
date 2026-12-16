@@ -295,31 +295,62 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
       mounted.current = false;
     };
   }, []);
+  // One check at a time: a check asked for while one runs waits for it, and all such requests
+  // become one check of the lines as they are then. The worker cannot stop a check halfway, so
+  // sending each request would make it work through checks whose results are thrown away (seconds
+  // each in a long exercise), long after the typing has stopped.
+  const checkRunning = useRef(false);
+  const checkAgain = useRef(false);
   const runCheck = useCallback(() => {
-    if (checkQueued.current) return;
-    checkQueued.current = true;
-    setChecking(true);
-    // A moment later, so several requests in a row (auto-check) become one check of the latest lines.
-    setTimeout(() => {
-      checkQueued.current = false;
-      const current = linesRef.current;
-      const req = ++checkReq.current;
-      void checkLines(current.map((l) => l.latex)).then(({ results: res, follows, parts, ms }) => {
-        // a newer check was asked for, or the exercise was closed: this result is not needed
-        if (req !== checkReq.current || !mounted.current) return;
-        const results = new Map<number, LineResult>();
-        const fmap = new Map<number, number>();
-        current.forEach((l, i) => {
-          const r = res[i];
-          if (r) results.set(l.id, r);
-          const f = follows[i];
-          if (f !== null) fmap.set(l.id, f);
+    const go = (): void => {
+      if (checkQueued.current) return;
+      checkQueued.current = true;
+      setChecking(true);
+      // A moment later, so several requests in a row (auto-check) become one check of the latest lines.
+      setTimeout(() => {
+        checkQueued.current = false;
+        if (checkRunning.current) {
+          checkAgain.current = true;
+          return;
+        }
+        checkRunning.current = true;
+        const current = linesRef.current;
+        const req = ++checkReq.current;
+        void checkLines(current.map((l) => l.latex)).then(({ results: res, follows, parts, ms }) => {
+          checkRunning.current = false;
+          // the lines changed while this ran: check them again (unless they are back to what this
+          // checked), but show these marks meanwhile, so editing during long checks still shows some
+          const now = linesRef.current;
+          const again =
+            checkAgain.current && mounted.current && (now.length !== current.length || now.some((l, i) => l.latex !== current[i].latex));
+          checkAgain.current = false;
+          if (!mounted.current) return;
+          // other lines were loaded (an earlier version, another exercise): this result is not needed
+          if (req !== checkReq.current) {
+            if (again) go();
+            else setChecking(false);
+            return;
+          }
+          const results = new Map<number, LineResult>();
+          const fmap = new Map<number, number>();
+          current.forEach((l, i) => {
+            const r = res[i];
+            if (r) results.set(l.id, r);
+            const f = follows[i];
+            if (f !== null) fmap.set(l.id, f);
+          });
+          setChecked({ snapshot: current.map((l) => ({ ...l })), results, follows: fmap, ms, run: ++runs });
+          if (again) {
+            // the saved state and the history wait for the check of the lines as they are now
+            go();
+            return;
+          }
+          setChecking(false);
+          if (!readOnlyRef.current) onCheckedRef.current(worstMark(current.map((l, i) => (l.latex.trim() && !isMark(l) ? res[i]?.status : undefined))), parts);
         });
-        setChecked({ snapshot: current.map((l) => ({ ...l })), results, follows: fmap, ms, run: ++runs });
-        setChecking(false);
-        if (!readOnlyRef.current) onCheckedRef.current(worstMark(current.map((l, i) => (l.latex.trim() && !isMark(l) ? res[i]?.status : undefined))), parts);
-      });
-    }, 0);
+      }, 0);
+    };
+    go();
   }, []);
 
   // Opening an exercise that was checked before shows its marks at once (the check is
@@ -373,6 +404,8 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
       lastFocused.current = next[0].id;
       setLines(next);
       if (newTitle !== undefined) setTitle(newTitle);
+      // a check still running is for the old lines
+      checkReq.current++;
       setChecked(null);
       focusLine(next[0].id);
     },

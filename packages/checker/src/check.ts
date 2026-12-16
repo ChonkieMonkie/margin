@@ -25,6 +25,8 @@ import {
   fmt,
   identical,
   isImproper,
+  nonRealIntegral,
+  numAt,
   quickIntegrals,
   scopeTag,
   num,
@@ -47,7 +49,7 @@ import { checkGeneral, paramSet } from './periodic';
 import { dimsOf, dimsText, hasUnits, SI_ONES } from './units';
 import { compareInequalities, equation, equivalentParts, followsFromSystem, isInequality, truthAt, turned, type Equation } from './relations';
 import { splitTopLevel } from './parse';
-import { stepFix, type Fix, type FixContext } from './stepfix';
+import { stepFix, termSpans, type Fix, type FixContext } from './stepfix';
 import { byPartsChoice, recogniseStep } from './steps';
 import { differentiate, expandCalls, type Funcs } from './functions';
 import type { Diagnosis, Issue, LineResult, Note, Status } from './types';
@@ -58,9 +60,9 @@ const CALC = /\\(int|frac\{d|frac\{\\partial|lim|det|sum|prod)|\\mathrm\{d\}|'/;
 /** A plain name: x, v_0, E_{k}, \omega. */
 const NAME = /^([a-zA-Z]|\\[a-zA-Z]+)(_\{?[\w\\]+\}?|_[\w])?$/;
 /** f(x) */
-const FUNC = /^([a-zA-Z])\s*\\?(?:left)?\(\s*([a-zA-Z])\s*\\?(?:right)?\)$/;
+const FUNC = /^([a-zA-Z](?:_\{?\w+\}?)?)\s*\\?(?:left)?\(\s*([a-zA-Z])\s*\\?(?:right)?\)$/;
 /** f'(x), f''(x) */
-const DERIV = /^([a-zA-Z])\s*('+|\^\{\\prime\}|\^\{\\prime\\prime\})\s*\\?(?:left)?\(\s*([a-zA-Z])\s*\\?(?:right)?\)$/;
+const DERIV = /^([a-zA-Z](?:_\{?\w+\}?)?)\s*('+|\^\{\\prime\}|\^\{\\prime\\prime\})\s*\\?(?:left)?\(\s*([a-zA-Z])\s*\\?(?:right)?\)$/;
 
 function issue(severity: Issue['severity'], diagnosis: Diagnosis, link?: number): Issue {
   return { severity, diagnosis, message: describe(diagnosis), link };
@@ -340,7 +342,25 @@ function fixContext(A: Segment, subs: SubstitutionMap, defs: SubstitutionMap, up
   };
   // A candidate is screened with its integrals worked out by numbers (fast); one that passes, or
   // that the screen cannot decide, is compared the usual way, so the screen only drops candidates.
+  // the line before as one real number, when it is one (worked out by numbers, see below)
+  let realTarget: boolean | null = null;
+  const isRealTarget = (): boolean => {
+    if (realTarget === null) {
+      quickIntegrals.on = true;
+      try {
+        const z = numAt(sym(target, subs), {}, true);
+        realTarget = z.length === 2 && z.every(Number.isFinite) && Math.abs(z[1]) <= 1e-12 * (1 + Math.abs(z[0]));
+      } catch {
+        realTarget = false;
+      } finally {
+        quickIntegrals.on = false;
+      }
+    }
+    return realTarget;
+  };
   const same = (v: Expr): boolean => {
+    // an integral that is not real inside its interval cannot give a real number
+    if (nonRealIntegral(v) && isRealTarget()) return false;
     quickIntegrals.on = true;
     let quick: boolean | null;
     try {
@@ -352,7 +372,21 @@ function fixContext(A: Segment, subs: SubstitutionMap, defs: SubstitutionMap, up
     }
     return quick !== false && identical(target, v, { upToConstant, subs }) === true;
   };
-  return { value, target, same };
+  const linear = (withZ: Expr): boolean | null => {
+    quickIntegrals.on = true;
+    try {
+      const at = [0, 1, 2].map((c) => numAt(sym(withZ.subs({ zfix: c }), subs), {}, true));
+      if (!at.every((z) => z.length === 2 && z.every(Number.isFinite))) return null;
+      const [f0, f1, f2] = at;
+      const scale = 1 + Math.hypot(...f0) + Math.hypot(...f1) + Math.hypot(...f2);
+      return Math.abs(f2[0] - 2 * f1[0] + f0[0]) + Math.abs(f2[1] - 2 * f1[1] + f0[1]) <= 1e-6 * scale;
+    } catch {
+      return null;
+    } finally {
+      quickIntegrals.on = false;
+    }
+  };
+  return { value, target, same, linear };
 }
 
 /** A candidate correct step, used only if it is right. */
@@ -391,6 +425,11 @@ function fixFor(A: Segment, B: Segment, subs: SubstitutionMap, defs: Substitutio
 export function plausible(correct: string, written: string): boolean {
   if (/\d\.\d{5,}|\d\.\d{3}\\,\d/.test(correct) && !/\d\.\d/.test(written)) return false;
   if (/\\(lbrack|rbrack|lfloor|rfloor|lceil|rceil|operatorname)|zfix|Error/.test(correct)) return false;
+  // a whole number of six digits or more the line never had (\ln(500\,000\,000)): a term worked
+  // out to make the sum right, never a step a person takes
+  const whole = (t: string) => (t.replace(/(\d)\\,(?=\d)/g, '$1').match(/(?<![\d.])\d{6,}/g) ?? []);
+  const had = new Set(whole(written));
+  if (whole(correct).some((n) => !had.has(n))) return false;
   const limits = (t: string) => (t.match(/\\int_[^\\]*?\^(\{[^}]*\}|\\?[a-zA-Z0-9]+)/g) ?? []).map((m) => m.replace(/[\s{}]/g, ''));
   // a sign put into a limit (∫_0^{-π}): right in value, never the step the user meant
   const b = limits(written);
@@ -412,10 +451,108 @@ function oneIntegrand(json: unknown): Expr | null {
   return ce.box(body as Parameters<typeof ce.box>[0]);
 }
 
+/**
+ * [F]_a^b worked out into terms: find the terms that stand for the rest of the line, then check
+ * the others against F(b) and −F(a). One right and one wrong: that one is replaced; both wrong:
+ * both. Everything is compared by numbers first and the corrected line is checked as usual.
+ */
+function bracketFix(A: Segment, B: Segment, ctx: FixContext, subs: SubstitutionMap, varHint?: string): Fix | null {
+  if (A.brackets.length !== 1 || B.brackets.length || hasIntegral(B)) return null;
+  const br = A.brackets[0];
+  const x = bracketVariable(br.F, varHint);
+  if (!x) return null;
+  const others = allVars(sym(A.value, subs), sym(B.value, subs));
+  const pt = Object.fromEntries(others.map((v) => [v, 1.37]));
+  const val = (e: Expr | null): number => {
+    if (!e) return NaN;
+    const z = numAt(sym(e, subs), pt, true);
+    return z.length === 2 && Math.abs(z[1]) <= 1e-12 * (1 + Math.abs(z[0])) ? z[0] : NaN;
+  };
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * (1 + Math.abs(a) + Math.abs(b));
+  const Fb = br.F.subs({ [x]: br.upper });
+  const Fa = br.F.subs({ [x]: br.lower });
+  const fb = val(Fb);
+  const fa = val(Fa);
+  const rest = val(A.expr.subs({ [br.placeholder]: 0 }));
+  if (![fb, fa, rest].every(Number.isFinite)) return null;
+  // the terms of the line itself, not those inside brackets or fractions
+  const all = termSpans(B.latex);
+  const spans = all.filter((sp) => !all.some((o) => o !== sp && o.start <= sp.start && o.end >= sp.end));
+  if (spans.length < 2 || spans.length > 10) return null;
+  const vals = spans.map((sp) => val(ctx.value(sp.text.replace(/^\s*\+/, ''))));
+  if (!vals.every(Number.isFinite)) return null;
+  // the terms that are the rest of the line (the empty set when the line was only the bracket)
+  const masks: number[] = [];
+  for (let mask = 0; mask < 1 << spans.length; mask++) {
+    const sum = vals.reduce((s, v, i) => (mask & (1 << i) ? s + v : s), 0);
+    if (near(sum, rest) && mask !== (1 << spans.length) - 1) masks.push(mask);
+  }
+  const mask = masks.length === 1 ? masks[0] : masks.includes(0) ? 0 : -1;
+  if (mask < 0) return null;
+  const mine = spans.map((sp, i) => ({ sp, v: vals[i] })).filter((_, i) => !(mask & (1 << i)));
+  if (mine.length !== 2) return null;
+  const tidy = (e: Expr) => tex(e.simplify());
+  const atUpper = tidy(Fb);
+  const atLower = tidy(Fa);
+  const minusLower = tidy(ce.box(['Negate', Fa.json]));
+  const put = (t: string, first: boolean) => (first || /^\s*-/.test(t) ? t : `+${t}`);
+  const bare = (t: string) => t.trim().replace(/^\+\s*/, '');
+  const replace = (pairs: { sp: (typeof mine)[number]['sp']; to: string }[], hl: boolean) => {
+    let out = B.latex;
+    for (const { sp, to } of [...pairs].sort((p, q) => q.sp.start - p.sp.start)) {
+      const t = put(to, sp.first);
+      out = out.slice(0, sp.start) + (hl ? `\\mnhl{${t}}` : t) + out.slice(sp.end);
+    }
+    return out;
+  };
+  const base = { kind: 'bracket-limits' as const, variable: x, upper: tex(br.upper), lower: tex(br.lower), atUpper, atLower };
+  const upperOk = mine.findIndex((t) => near(t.v, fb));
+  const lowerOk = mine.findIndex((t) => near(t.v, -fa));
+  let pairs: { sp: (typeof mine)[number]['sp']; to: string }[];
+  let diagnosis: Diagnosis;
+  // a term with only its sign wrong, or the limits the other way round: the sign rule says it better
+  const flipped = (t: (typeof mine)[number], want: number) => near(t.v, -want) && !near(want, 0);
+  if (upperOk >= 0 && lowerOk < 0 && flipped(mine[1 - upperOk], -fa)) return null;
+  if (lowerOk >= 0 && upperOk < 0 && flipped(mine[1 - lowerOk], fb)) return null;
+  if (upperOk < 0 && lowerOk < 0 && mine.some((t) => near(t.v, -fb)) && mine.some((t) => near(t.v, fa))) return null;
+  if (upperOk >= 0 && lowerOk < 0) {
+    const wrong = mine[1 - upperOk].sp;
+    pairs = [{ sp: wrong, to: minusLower }];
+    diagnosis = { ...base, which: 'lower', got: bare(wrong.text), expected: minusLower };
+  } else if (lowerOk >= 0 && upperOk < 0) {
+    const wrong = mine[1 - lowerOk].sp;
+    pairs = [{ sp: wrong, to: atUpper }];
+    diagnosis = { ...base, which: 'upper', got: bare(wrong.text), expected: atUpper };
+  } else if (upperOk < 0 && lowerOk < 0) {
+    pairs = [
+      { sp: mine[0].sp, to: atUpper },
+      { sp: mine[1].sp, to: minusLower },
+    ];
+    diagnosis = { ...base, which: 'both' };
+  } else return null;
+  const latex = replace(pairs, false);
+  const v = ctx.value(latex);
+  if (!v || !ctx.same(v)) return null;
+  return { latex, shown: replace(pairs, true), kind: 'replace', term: bare(pairs[0].sp.text), diagnosis };
+}
+
 function anyFix(A: Segment, B: Segment, subs: SubstitutionMap, defs: SubstitutionMap, upToConstant: boolean, d: Diagnosis | undefined, varHint?: string): Fix | null {
   if (!B.readable || B.approx || hasPM(A.value)) return null;
   try {
     const ctx = fixContext(A, subs, defs, upToConstant, varHint);
+    const limits = bracketFix(A, B, ctx, subs, varHint);
+    if (limits) return limits;
+    if (d?.kind === 'limits-changed' && (B.latex.match(/\\int/g) ?? []).length === 1) {
+      const bound = String.raw`(?:\{(?:[^{}]|\{[^{}]*\})*\}|\\[a-zA-Z]+|[^\s{}\\])`;
+      const at = B.latex.match(new RegExp(String.raw`\\int\s*_\s*${bound}\s*\^\s*${bound}`));
+      if (at && at.index !== undefined) {
+        const right = `\\int_{${d.expected[0]}}^{${d.expected[1]}}`;
+        const before = B.latex.slice(0, at.index);
+        const after = B.latex.slice(at.index + at[0].length);
+        const f = checked(ctx, before + right + ' ' + after, `${before}\\mnhl{${right}} ${after}`, at[0], d);
+        if (f) return f;
+      }
+    }
     const small = stepFix(B.latex, ctx);
     if (small) return small;
     // by parts with the user's u and v: uv - \int u'v
@@ -426,7 +563,11 @@ function anyFix(A: Segment, B: Segment, subs: SubstitutionMap, defs: Substitutio
       const lim = I.lower && I.upper ? `_{${tex(I.lower)}}^{${tex(I.upper)}}` : '';
       const integral = `\\int${lim} ${tex(integrand)}\\,d${parts.x}`;
       const uv = parts.uvText.trim();
-      const theirs = B.latex.match(/\\int(?:_\{?[^}\s]*\}?\^\{?[^}\s]*\}?)?\s*(.*?)\s*(?:\\[,;!]\s*)?(?:\\mathrm\{d\}|d)[a-z]\s*$/)?.[1];
+      // a limit is a group in braces (one level of braces inside), a command, or one character
+      const bound = String.raw`(?:\{(?:[^{}]|\{[^{}]*\})*\}|\\[a-zA-Z]+|[^\s{}\\])`;
+      const theirs = B.latex.match(
+        new RegExp(String.raw`\\int(?:\s*_\s*${bound}\s*\^\s*${bound})?\s*(.*?)\s*(?:\\[,;!]\s*)?(?:\\mathrm\{d\}|d)[a-z]\s*$`),
+      )?.[1];
       const f = checked(ctx, `${uv} - ${integral}`, `${uv} \\mnhl{- ${integral}}`, B.latex, {
         kind: 'integrand-changed',
         expected: tex(integrand),
@@ -579,6 +720,280 @@ function integrandDiagnosis(A: Segment, B: Segment, subs: SubstitutionMap): Diag
   return { kind: 'integrand-changed', expected: tex(ga.simplify()), got: tex(gb) };
 }
 
+/**
+ * "\int_1^3 f" to "\frac{1}{3}\int_0^3 3f": one integral on each side in the same variable, and
+ * the line is right with the limits it had before. Then say which limit changed, not two numbers.
+ */
+function limitsDiagnosis(A: Segment, B: Segment, subs: SubstitutionMap): Diagnosis | null {
+  const one = (json: unknown): unknown[] | null => {
+    const found: unknown[] = [];
+    const walk = (j: unknown) => {
+      if (!Array.isArray(j)) return;
+      if (j[0] === 'Integrate') found.push(j);
+      else j.slice(1).forEach(walk);
+    };
+    walk(json);
+    return found.length === 1 ? (found[0] as unknown[]) : null;
+  };
+  const ja = A.value.json;
+  const jb = B.value.json;
+  const ia = one(ja);
+  const ib = one(jb);
+  if (!ia || !ib) return null;
+  const la = ia[2] as unknown[];
+  const lb = ib[2] as unknown[];
+  const fa = ia[1] as unknown[];
+  const fb = ib[1] as unknown[];
+  if (!Array.isArray(la) || !Array.isArray(lb) || la[0] !== 'Limits' || lb[0] !== 'Limits' || la.length !== 4 || lb.length !== 4) return null;
+  if (fa?.[0] !== 'Function' || fb?.[0] !== 'Function' || fa[2] !== fb[2] || la[1] !== lb[1]) return null;
+  if (JSON.stringify(la) === JSON.stringify(lb)) return null;
+  const box = (j: unknown) => ce.box(j as Parameters<typeof ce.box>[0]);
+  const put = (j: unknown): unknown => (j === ib ? [ib[0], ib[1], la, ...ib.slice(3)] : Array.isArray(j) ? j.map(put) : j);
+  // an integral of 0 (an odd function on a symmetric interval) is right with any factor: the
+  // limits are then not the only thing that could be wrong
+  if (identical(box(ia), ce.box(0), { subs }) !== false) return null;
+  if (identical(A.value, box(put(jb)), { subs }) !== true) return null;
+  return { kind: 'limits-changed', expected: [tex(box(la[2])), tex(box(la[3]))], got: [tex(box(lb[2])), tex(box(lb[3]))] };
+}
+
+/** The arguments of the logarithms in an expression (MathJSON). */
+function logArgs(json: unknown): unknown[] {
+  const out: unknown[] = [];
+  const walk = (j: unknown) => {
+    if (!Array.isArray(j)) return;
+    if ((j[0] === 'Ln' || j[0] === 'Log') && j.length >= 2) out.push(j[1]);
+    j.slice(1).forEach(walk);
+  };
+  walk(json);
+  return out;
+}
+
+/** A real number (re, im) or NaN. */
+function realAt(e: Expr, pt: Record<string, number>): number {
+  try {
+    const z = numAt(e, pt, true);
+    return z.length === 2 && z.every(Number.isFinite) && Math.abs(z[1]) <= 1e-12 * (1 + Math.abs(z[0])) ? z[0] : NaN;
+  } catch {
+    return NaN;
+  }
+}
+
+/**
+ * The logarithm of a negative number, while the line before is a real number: an antiderivative
+ * [… ln(1 − q) …]_{√2}^{2} whose argument is negative on the whole interval (its value can still
+ * be right: the iπ of both ends cancel), or ln(1 − √2) put in. Never for a line before that is not
+ * real itself (the same mistake carried on, or a calculation with complex numbers).
+ */
+function negativeLog(A: Segment, B: Segment, subs: SubstitutionMap, varHint?: string): Extract<Diagnosis, { kind: 'log-negative' }> | null {
+  if (!isConstant(A.value) || !Number.isFinite(realAt(sym(A.value, subs), {}))) return null;
+  const box = (j: unknown) => ce.box(j as Parameters<typeof ce.box>[0]);
+  if (B.brackets.length === 1) {
+    const br = B.brackets[0];
+    const x = bracketVariable(br.F, varHint);
+    const a = realAt(sym(br.lower, subs), {});
+    const b = realAt(sym(br.upper, subs), {});
+    if (!x || !Number.isFinite(a) || !Number.isFinite(b) || a === b) return null;
+    for (const arg of logArgs(br.F.json)) {
+      const u = box(arg);
+      const inside = [1, 2, 3, 4, 5, 6, 7].map((n) => realAt(sym(u, subs), { [x]: a + ((b - a) * n) / 8 }));
+      if (inside.every((v) => v < 0)) return { kind: 'log-negative', arg: tex(u), variable: x, lower: tex(br.lower), upper: tex(br.upper) };
+    }
+    return null;
+  }
+  if (B.brackets.length || !isConstant(B.value)) return null;
+  for (const arg of logArgs(B.expr.json)) {
+    const u = box(arg);
+    if (realAt(sym(u, subs), {}) < 0) return { kind: 'log-negative', arg: tex(u), ...(A.brackets.length ? { fromBracket: true } : {}) };
+  }
+  return null;
+}
+
+/** The arguments of the square roots (and other even roots) in an expression (MathJSON). */
+function rootArgs(json: unknown): unknown[] {
+  const out: unknown[] = [];
+  const walk = (j: unknown) => {
+    if (!Array.isArray(j)) return;
+    if (j[0] === 'Sqrt' && j.length === 2) out.push(j[1]);
+    if (j[0] === 'Root' && j.length === 3 && typeof j[2] === 'number' && j[2] % 2 === 0) out.push(j[1]);
+    j.slice(1).forEach(walk);
+  };
+  walk(json);
+  return out;
+}
+
+/**
+ * A square root of a negative expression, while the line before is a real number: in the
+ * integrand of a definite integral, negative at every one of seven points inside the interval
+ * (the integral is then not real), or of a number. Same limits as negativeLog.
+ */
+function negativeRoot(A: Segment, B: Segment, subs: SubstitutionMap): Extract<Diagnosis, { kind: 'root-negative' }> | null {
+  if (!isConstant(A.value) || !Number.isFinite(realAt(sym(A.value, subs), {}))) return null;
+  const box = (j: unknown) => ce.box(j as Parameters<typeof ce.box>[0]);
+  const integrals: unknown[][] = [];
+  const walk = (j: unknown) => {
+    if (!Array.isArray(j)) return;
+    if (j[0] === 'Integrate') integrals.push(j);
+    else j.slice(1).forEach(walk);
+  };
+  walk(B.expr.json);
+  for (const k of integrals) {
+    const f = k[1] as unknown[];
+    const lim = k[2] as unknown[];
+    if (!Array.isArray(f) || f[0] !== 'Function' || typeof f[2] !== 'string') continue;
+    if (!Array.isArray(lim) || lim[0] !== 'Limits' || lim.length !== 4 || lim[1] !== f[2]) continue;
+    const x = f[2];
+    const a = realAt(sym(box(lim[2]), subs), {});
+    const b = realAt(sym(box(lim[3]), subs), {});
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) continue;
+    for (const arg of rootArgs(f[1])) {
+      const u = box(arg);
+      const inside = [1, 2, 3, 4, 5, 6, 7].map((n) => realAt(sym(u, subs), { [x]: a + ((b - a) * n) / 8 }));
+      if (inside.every((v) => v < 0)) return { kind: 'root-negative', arg: tex(u), variable: x, lower: tex(box(lim[2])), upper: tex(box(lim[3])) };
+    }
+  }
+  if (integrals.length || B.brackets.length || !isConstant(B.value)) return null;
+  for (const arg of rootArgs(B.expr.json)) {
+    const u = box(arg);
+    if (realAt(sym(u, subs), {}) < 0) return { kind: 'root-negative', arg: tex(u) };
+  }
+  return null;
+}
+
+/**
+ * The line with the sign under the one root of `arg` turned ((x−1)² − 3 to 3 − (x−1)²), when
+ * that line is right: its terms with their signs changed, the positive ones first.
+ */
+function turnedRoot(A: Segment, B: Segment, arg: string, subs: SubstitutionMap, defs: SubstitutionMap, varHint?: string): { latex: string; shown: string; inner: string } | null {
+  const want = JSON.stringify(ce.parse(arg).json);
+  const s = B.latex;
+  const found: [number, number, string][] = [];
+  for (const m of s.matchAll(/\\sqrt\s*\{/g)) {
+    const open = (m.index ?? 0) + m[0].length;
+    let depth = 1;
+    let j = open;
+    for (; j < s.length && depth > 0; j++) {
+      if (s[j] === '{') depth++;
+      if (s[j] === '}') depth--;
+    }
+    if (depth !== 0) continue;
+    const inner = s.slice(open, j - 1);
+    try {
+      if (JSON.stringify(ce.parse(inner).json) === want) found.push([open, j - 1, inner]);
+    } catch {
+      /* not read */
+    }
+  }
+  if (found.length !== 1) return null;
+  const [from, to, inner] = found[0];
+  const all = termSpans(inner);
+  const spans = all.filter((sp) => !all.some((o) => o !== sp && o.start <= sp.start && o.end >= sp.end));
+  if (spans.length < 2) return null;
+  const terms = spans.map((sp) => {
+    const t = sp.text.trim();
+    return t.startsWith('-') ? { pos: true, body: t.slice(1).trim() } : { pos: false, body: t.replace(/^\+\s*/, '') };
+  });
+  const ordered = [...terms.filter((t) => t.pos), ...terms.filter((t) => !t.pos)];
+  if (!ordered[0].pos) return null;
+  const turned = ordered.map((t, i) => (t.pos ? (i ? `+${t.body}` : t.body) : `-${t.body}`)).join('');
+  const latex = `${s.slice(0, from)}${turned}${s.slice(to)}`;
+  const ctx = fixContext(A, subs, defs, false, varHint);
+  const v = ctx.value(latex);
+  if (!v || !ctx.same(v)) return null;
+  return { latex, shown: `${s.slice(0, from)}\\mnhl{${turned}}${s.slice(to)}`, inner: turned };
+}
+
+const ORDER: Record<string, [string, (c: number) => boolean]> = {
+  Less: ['<', (c) => c < 0],
+  LessEqual: ['\\le', (c) => c <= 0],
+  Greater: ['>', (c) => c > 0],
+  GreaterEqual: ['\\ge', (c) => c >= 0],
+};
+
+/**
+ * An estimate such as ∑_{k=2}^{n} f(k) ≤ ∫_1^n f(x) dx ≤ ∑_{k=1}^{n−1} f(k): an inequality chain
+ * with a sum or an integral whose limits depend on n in at least two of its parts, and n the only
+ * letter left. That is a claim about every whole n (never an inequality to solve), so it is tried
+ * at twelve whole numbers from the first n that leaves no sum empty. null: not such a line, or
+ * too few values could be worked out.
+ */
+function estimateCheck(e: Expr, latex: string, subs: SubstitutionMap): { fails: Extract<Diagnosis, { kind: 'estimate-fails' }> } | { holds: string } | null {
+  const j = e.json;
+  if (!Array.isArray(j) || !ORDER[j[0] as string] || j.length < 3) return null;
+  const args = (j as unknown[]).slice(1);
+  const bound = new Set<string>();
+  const ranges: unknown[][] = [];
+  const walk = (x: unknown) => {
+    if (!Array.isArray(x)) return;
+    if (x[0] === 'Limits' && typeof x[1] === 'string') {
+      bound.add(x[1]);
+      ranges.push(x);
+    }
+    x.slice(1).forEach(walk);
+  };
+  args.forEach(walk);
+  const box = (x: unknown) => ce.box(x as Parameters<typeof ce.box>[0]);
+  const free = allVars(e).filter((v) => !bound.has(v));
+  if (free.length !== 1) return null;
+  const n = free[0];
+  const calc = (x: unknown) => /"(Sum|Integrate)"/.test(JSON.stringify(x)) && allVars(box(x)).includes(n);
+  if (args.filter(calc).length < 2) return null;
+  const parts = splitTopLevel(latex, /\\le(?:q|qslant)?(?![a-zA-Z])|\\ge(?:q|qslant)?(?![a-zA-Z])|<|>/).map((p) => p.trim());
+  const shown = (i: number) => (parts.length === args.length ? parts[i] : tex(box(args[i])));
+  const [rel, ok] = ORDER[j[0] as string];
+  const tried: number[] = [];
+  for (let k = 1; k <= 40 && tried.length < 12; k++) {
+    // every range non-empty: lower ≤ upper
+    const fine = ranges.every((r) => {
+      const lo = realAt(sym(box(r[2]).subs({ [n]: k }), subs), {});
+      const hi = realAt(sym(box(r[3]).subs({ [n]: k }), subs), {});
+      return Number.isFinite(lo) && Number.isFinite(hi) && hi >= lo;
+    });
+    if (!fine) continue;
+    const vals = args.map((a) => realAt(sym(box(a).subs({ [n]: k }), subs), {}));
+    if (!vals.every(Number.isFinite)) continue;
+    tried.push(k);
+    for (let i = 0; i + 1 < vals.length; i++) {
+      const d = vals[i] - vals[i + 1];
+      const c = Math.abs(d) <= 1e-9 * (1 + Math.abs(vals[i]) + Math.abs(vals[i + 1])) ? 0 : Math.sign(d);
+      if (!ok(c)) {
+        const v = (x: number) => fmt(Number(x.toPrecision(4)));
+        return { fails: { kind: 'estimate-fails', variable: n, at: String(k), left: shown(i), right: shown(i + 1), leftValue: v(vals[i]), rightValue: v(vals[i + 1]), relation: rel } };
+      }
+    }
+  }
+  if (tried.length < 3) return null;
+  return { holds: `Checked for $${n} = ${tried[0]}, \\dots, ${tried[tried.length - 1]}$.` };
+}
+
+/** The line with ln(u) written ln|u| for the one logarithm of `arg`, when that line is right. */
+function withAbs(A: Segment, B: Segment, arg: string, subs: SubstitutionMap, defs: SubstitutionMap, varHint?: string): string | null {
+  const want = JSON.stringify(ce.parse(arg).json);
+  const s = B.latex;
+  const found: [number, number, string][] = [];
+  for (const m of s.matchAll(/\\ln\s*(\\left\s*)?\(/g)) {
+    const open = (m.index ?? 0) + m[0].length;
+    let depth = 1;
+    let j = open;
+    for (; j < s.length && depth > 0; j++) {
+      if (s[j] === '(') depth++;
+      if (s[j] === ')') depth--;
+    }
+    if (depth !== 0) continue;
+    const inner = s.slice(open, j - 1).replace(/\\right\s*$/, '');
+    try {
+      if (JSON.stringify(ce.parse(inner).json) === want) found.push([m.index ?? 0, j, inner]);
+    } catch {
+      /* not read */
+    }
+  }
+  if (found.length !== 1) return null;
+  const [from, to, inner] = found[0];
+  const latex = `${s.slice(0, from)}\\ln\\left|${inner}\\right|${s.slice(to)}`;
+  const ctx = fixContext(A, subs, defs, false, varHint);
+  const v = ctx.value(latex);
+  return v && ctx.same(v) ? latex : null;
+}
+
 /** Quantities with units: a different unit, or the same unit with a wrong number (a conversion). */
 function unitDiagnosis(A: Segment, B: Segment, subs: SubstitutionMap): Diagnosis | null {
   const a = sym(A.value, subs);
@@ -603,6 +1018,8 @@ function linkDiagnoses(A: Segment, B: Segment, subs: SubstitutionMap): Diagnosis
   if (ig) return [ig];
   const sub = substitutionDiagnosis(A, B, subs);
   if (sub.length) return sub;
+  const lim = limitsDiagnosis(A, B, subs);
+  if (lim) return [lim];
   const I = A.integral;
   if (I && B.onlyBracket && bracketVariable(B.brackets[0].F, I.variable) === I.variable) {
     const br = B.brackets[0];
@@ -1009,6 +1426,24 @@ function checkInScope(lines: string[], context: number, touched?: Set<number>): 
     // Inequalities: a step must keep the solutions. "A \iff B" on one line is a step too.
     if (L.segments.length === 1 && !L.continues && !L.box.length) {
       const parts = equivalentParts(L.segments[0].value);
+      // an estimate with sums or integrals in n: a claim, tried at whole numbers
+      const estimate = (() => {
+        if (parts.length !== 1) return null;
+        try {
+          return estimateCheck(callFunction(withDefs(L.segments[0]), funcs).value, L.segments[0].latex, subs);
+        } catch {
+          return null;
+        }
+      })();
+      if (estimate) {
+        if ('fails' in estimate) issues.push(issue('error', estimate.fails));
+        else notes.push({ message: estimate.holds });
+        lastRel = parts[0];
+        lastEq = null;
+        withGivens = false;
+        lastSeg = null;
+        return done();
+      }
       if (parts.every(isInequality)) {
         const written = splitTopLevel(L.segments[0].latex, /\\iff|\\Leftrightarrow|\\Longleftrightarrow/);
         const latexOf = (k: number) => (written.length === parts.length ? written[k].trim() : tex(parts[k]));
@@ -1099,21 +1534,53 @@ function checkInScope(lines: string[], context: number, touched?: Set<number>): 
         notes.push({ message: `Definition: $${tex(L.segments[0].expr)} = ${tex(S[1].value)}$.` });
         firstLink = 1;
       } else if (fm) {
-        const [, fname, x] = fm;
+        const [, written, x] = fm;
+        // F_{1} and F_1 are the same name to the Compute Engine
+        const fname = written.replace(/[{}]/g, '');
         // the body to keep: the last worked-out form, not an integral still to be done
         const li = S.length > 2 && !hasIntegral(S[S.length - 1]) ? S.length - 1 : 1;
         const last = S[li];
-        const small = fname.toLowerCase();
-        const anti = fname !== small && funcs[small] && !funcs[fname] && S.length === 2 && !hasIntegral(S[1]);
-        if (anti) {
+        // the same name with its letter in the other case: f and F, g_1 and G_1
+        const small = fname[0].toLowerCase() + fname.slice(1);
+        const big = fname[0].toUpperCase() + fname.slice(1);
+        // a line that says it follows from the lines before ("⟹ f(x) = …") is a claim: what is
+        // wrong with it is an error. Without that, F after f may be meant as something else.
+        const implied = /^\s*(\\Rightarrow|\\implies|\\Longrightarrow|\\therefore)/.test(L.raw ?? '');
+        const usable = !funcs[fname] && !hasIntegral(last);
+        const anti = fname !== small && funcs[small] && usable;
+        // "⟹ f(x) = …" after F(x) = …: f follows from F, so it is F′ (F is an antiderivative of f)
+        const derived = implied && fname !== big && funcs[big] && usable;
+        // F(x) written with no x in it but one other letter (F(x) = ln(n/4)): that letter is meant
+        const letterOf = (...es: Expr[]): string => {
+          const vars = allVars(...es.map((e) => sym(e, subs)));
+          return vars.includes(x) || vars.length !== 1 ? x : vars[0];
+        };
+        if (derived) {
+          const F = funcs[big];
+          const body = F.body.subs({ [F.variable]: ce.parse(x) });
+          const wrt = letterOf(body);
+          if (wrt !== x) notes.push({ message: `$${big}(${x})$ has no $${x}$ in it: differentiated with respect to $${wrt}$.` });
+          const want = differentiate(body, wrt);
+          // in a chain one part being F′ is enough: the links between the parts are checked as usual
+          const tries = S.slice(1).filter((seg) => !hasIntegral(seg)).map((seg) => identical(seg.value, want, { subs }));
+          const ok = tries.includes(true) ? true : tries.includes(null) ? null : tries.length ? false : null;
+          if (ok === true) notes.push({ message: `Checked as the derivative of $${big}$: $${fname} = ${big}'$.` });
+          else if (ok === false) {
+            const expected = tex(want.simplify());
+            const i = issue('error', { kind: 'derivative-wrong', name: `${fname}(${x})`, of: big, variable: wrt, expected }, 0);
+            i.correct = `${written}(${x}) = ${expected}`;
+            issues.push(i);
+          } else issues.push(issue('unknown', { kind: 'undecided', reason: 'cannot-evaluate' }, 0));
+        } else if (anti) {
           // F after f: an antiderivative of f, checked by differentiating (F' = f)
           const f = funcs[small].body.subs({ [funcs[small].variable]: ce.parse(x) });
-          const ok = identical(differentiate(S[1].value, x), f, { subs });
+          const wrt = letterOf(last.value, f);
+          if (wrt !== x) notes.push({ message: `$${fname}(${x})$ has no $${x}$ in it: differentiated with respect to $${wrt}$.` });
+          const ok = identical(differentiate(last.value, wrt), f, { subs });
           if (ok === true) notes.push({ message: `Checked as an antiderivative of $${small}$: $${fname}' = ${small}$.` });
           else if (ok === false) {
-            const d = antiderivativeDiagnosis(f, S[1].value, x, subs, S[1].written);
-            // F may be meant as something else: a warning, never an error
-            if (d) issues.push(issue('warning', d, 0));
+            const d = antiderivativeDiagnosis(f, last.value, wrt, subs, last.written);
+            if (d) issues.push(issue(implied ? 'error' : 'warning', d, 0));
           } else issues.push(issue('unknown', { kind: 'undecided', reason: 'cannot-evaluate' }, 0));
         } else if (funcs[fname]) {
           // f is already defined: the line may write the same function in another form, but it
@@ -1132,7 +1599,7 @@ function checkInScope(lines: string[], context: number, touched?: Set<number>): 
         firstLink = 1;
       } else if (dm) {
         // f'(x), f''(x): the calls were put in with the definition (functions.ts)
-        const f = funcs[dm[1]];
+        const f = funcs[dm[1].replace(/[{}]/g, '')];
         if (!f || f.variable !== dm[3]) {
           issues.push(issue('unknown', { kind: 'undecided', reason: 'cannot-evaluate' }, 0));
           firstLink = 1;
@@ -1226,6 +1693,48 @@ function checkInScope(lines: string[], context: number, touched?: Set<number>): 
         definite = { integrand: A.integral.integrand, variable: A.integral.variable, lower: A.integral.lower, upper: A.integral.upper };
       }
       const upToConstant = hasIndefinite(A) || hasIndefinite(B) || (A.hadC && B.hadC) || !!A.newConstant || !!B.newConstant;
+      // ln of a negative number, while the line before is real: an error whatever the value
+      const negLog = (() => {
+        try {
+          return negativeLog(A, B, subs, A.integral?.variable ?? definite?.variable);
+        } catch {
+          return null;
+        }
+      })();
+      if (negLog) {
+        const i = issue('error', negLog, k);
+        const right = withAbs(A, S[k + 1], negLog.arg, subs, defs, A.integral?.variable ?? definite?.variable);
+        if (right) {
+          i.correct = right;
+          i.correctShown = right.replace(/\\ln\\left\|([^]*?)\\right\|/, '\\mnhl{\\ln\\left|$1\\right|}');
+        }
+        issues.push(i);
+        continue;
+      }
+      // a square root of a negative expression in an integrand, or of a number put in
+      const negRoot = (() => {
+        try {
+          return negativeRoot(A, B, subs);
+        } catch {
+          return null;
+        }
+      })();
+      if (negRoot) {
+        const turned = (() => {
+          try {
+            return turnedRoot(A, S[k + 1], negRoot.arg, subs, defs, A.integral?.variable ?? definite?.variable);
+          } catch {
+            return null;
+          }
+        })();
+        const i = issue('error', turned ? { ...negRoot, expected: turned.inner } : negRoot, k);
+        if (turned) {
+          i.correct = turned.latex;
+          i.correctShown = turned.shown;
+        }
+        issues.push(i);
+        continue;
+      }
       const constA = isConstant(A.value);
       const constB = isConstant(B.value);
       const rounded = constA && constB ? roundedEqual(A, B, subs) : null;
@@ -1271,7 +1780,7 @@ function checkInScope(lines: string[], context: number, touched?: Set<number>): 
           // the user's own line with the smallest change; a vaguer diagnosis gets the term that changed
           // the term as the user wrote it reads better than the engine's form of it
           const same = (conv?.kind === 'sign' && fix.kind === 'sign') || (conv?.kind === 'wrong-term' && fix.kind === 'replace');
-          if (GENERIC.has(conv?.kind ?? '') || same) {
+          if (GENERIC.has(conv?.kind ?? '') || same || fix.diagnosis?.kind === 'bracket-limits') {
             const d: Diagnosis = fix.diagnosis ? fix.diagnosis :
               fix.kind === 'sign' ? { kind: 'sign', term: fix.term, expected: fix.expected ?? '' } : fix.kind === 'drop' ? { kind: 'extra-term', term: fix.term } : { kind: 'wrong-term', term: fix.term, expected: fix.expected ?? '' };
             issues[before] = issue('error', d, k);

@@ -123,6 +123,16 @@ export function hint(d: Diagnosis, ctx: HintContext = {}): string | undefined {
     case 'ansatz-value':
     case 'ansatz-equation':
       return 'Multiply both sides by the whole denominator. Then put in the roots of the denominator for x, or compare the coefficients of each power of x.';
+    case 'log-negative':
+      return 'An antiderivative of 1/u is ln|u|: keep the absolute value where u can be negative (or write ln(q − 1) when q > 1).';
+    case 'root-negative':
+      return 'Check the sign when you complete the square: a + bx − x² = c − (x − d)², not (x − d)² − c.';
+    case 'derivative-wrong':
+      return 'Differentiate F term by term; inside a logarithm use the chain rule: (ln g)′ = g′/g.';
+    case 'estimate-fails':
+      return 'Draw the rectangles of width 1 under and over the curve. For a decreasing f: the sum from k = 2 to n lies under the integral from 1 to n, the sum from k = 1 to n − 1 over it.';
+    case 'bracket-limits':
+      return 'Put each limit into the whole bracket, every factor included, then subtract: [F] from a to b = F(b) − F(a).';
     case 'limit-point':
       return 'Put a letter in place of the bound where the integral is improper, and let it go to that bound from inside the interval: ∫ from a to b = lim (c → a⁺) ∫ from c to b.';
     case 'limit-side':

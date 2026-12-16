@@ -744,7 +744,15 @@ export function putInto(parent: string, piece: string, last: string): string | n
     });
     const before = parent.slice(0, at[0]).trimEnd();
     const after = parent.slice(at[1]).trimStart();
-    const joined = /[-*/^]$|\\cdot$|\\times$/.test(before) || /^[*/^]|^\\cdot|^\\times/.test(after) || /^[a-zA-Z0-9({\\]/.test(after);
+    // spacing commands do not change what the piece is joined to
+    const bare = before.replace(/(\\[,;:! ]|\\quad|\\qquad|\s)+$/, '');
+    const afterBare = after.replace(/^(\\[,;:! ]|\s)+/, '');
+    // the piece starts a term (start of the line, after "=", "+", an opening bracket, a comma or a
+    // relation); anything else before it (a factor such as \frac{1}{3} or 2, a minus, \cdot) joins it
+    const startsTerm = bare === '' || /(=|\+|\(|\[|\{|,|<|>|&|\\le|\\leq|\\ge|\\geq|\\neq|\\approx|\\pm|\\mp|\\left\\\{)$/.test(bare);
+    // after it: a factor, a power or a product joins it; a closing bracket or the end does not
+    const endsTerm = afterBare === '' || /^(\\right|\\\\|\\quad|\\qquad|[-+=)\]},<>&]|\\le|\\ge|\\neq|\\approx)/.test(afterBare);
+    const joined = !startsTerm || !endsTerm;
     const negative = value.startsWith('-') && before !== '' && !/(=|\(|\\left\(|\{)$/.test(before);
     put = (sum && joined) || negative ? `\\left(${value}\\right)` : value;
   }
@@ -755,6 +763,7 @@ export function putInto(parent: string, piece: string, last: string): string | n
   topLevel(line, (ch) => {
     if (ch === '=' || ch === '<' || ch === '>') rel = true;
   });
+  if (/\\(le|leq|ge|geq|neq|lt|gt|approx)(?![a-zA-Z])/.test(line)) rel = true;
   return rel ? line : `= ${line}`;
 }
 

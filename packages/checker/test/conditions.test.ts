@@ -49,3 +49,20 @@ describe('conditions on a line', () => {
     expect(st(['\\sqrt{x^2}', '= x, \\quad x < 0'])[1]).toBe('error');
   });
 });
+
+describe('conditions on a short interval', () => {
+  const lines = (c: string, rhs = '\\cos u') => check(['\\sqrt{1-\\sin^2 u}', `=${rhs}, ${c}`]).map((r) => r.status);
+  it('reads u ∈ [a, b] with plain or \\left brackets, a ≤ u ≤ b and an open interval', () => {
+    for (const c of [
+      'u\\in[-\\frac{\\pi}{2},\\frac{\\pi}{2}]',
+      'u\\in\\left[-\\frac{\\pi}{2},\\frac{\\pi}{2}\\right]',
+      '-\\frac{\\pi}{2}\\le u\\le\\frac{\\pi}{2}',
+      'u\\in(0,1)',
+    ])
+      expect(lines(c), c).toEqual(['ok', 'ok']);
+  });
+  it('still finds the step wrong where the condition makes it wrong', () => {
+    expect(lines('u\\in[\\frac{\\pi}{2},\\frac{3\\pi}{2}]')).toEqual(['ok', 'error']);
+    expect(lines('u\\in[\\frac{\\pi}{2},\\frac{3\\pi}{2}]', '-\\cos u')).toEqual(['ok', 'ok']);
+  });
+});

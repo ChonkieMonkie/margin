@@ -71,6 +71,29 @@ export type Diagnosis =
   | { kind: 'ansatz-equation'; names: string; how: 'factor' | 'values' }
   /** A limit that goes to another point than the bound of the integral it replaces. */
   | { kind: 'limit-point'; variable: string; bound: string; expected: string; got: string }
+  /**
+   * [F]_a^b worked out wrongly: F at the upper limit (`atUpper`), at the lower (`atLower`), and
+   * which part the line has wrong. For one wrong term, `got` is it and `expected` what it should be.
+   */
+  /**
+   * A logarithm of a negative number: in an antiderivative on the whole interval from `lower` to
+   * `upper` (with `variable`), or of a number put in. `abs` is the line with ln|…| when that is right.
+   */
+  | { kind: 'log-negative'; arg: string; variable?: string; lower?: string; upper?: string; fromBracket?: boolean }
+  /**
+   * A square root of a negative expression in an integrand, on the whole interval from `lower` to
+   * `upper`, or of a negative number. `expected` is the expression with its sign turned, when that
+   * makes the line right.
+   */
+  | { kind: 'root-negative'; arg: string; variable?: string; lower?: string; upper?: string; expected?: string }
+  /** "⟹ f(x) = …" after F(x) = …: f is F′, and it is not. */
+  | { kind: 'derivative-wrong'; name: string; of: string; variable: string; expected: string }
+  /**
+   * An estimate with sums or integrals in n (∑ f(k) ≤ ∫ f(x) dx ≤ ∑ f(k)) that fails for a whole
+   * number n: the two parts `left` and `right` (as written) and their values there.
+   */
+  | { kind: 'estimate-fails'; variable: string; at: string; left: string; right: string; leftValue: string; rightValue: string; relation: string }
+  | { kind: 'bracket-limits'; variable: string; upper: string; lower: string; atUpper: string; atLower: string; which: 'upper' | 'lower' | 'both'; got?: string; expected?: string }
   | { kind: 'wrong-solve'; variable: string; expected?: string; got: string; detail?: Diagnosis }
   | { kind: 'inequality-turn'; expected: string }
   | { kind: 'inequality-changed'; point: string; holdsBefore: boolean }

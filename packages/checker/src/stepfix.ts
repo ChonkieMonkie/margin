@@ -137,6 +137,11 @@ export interface FixContext {
   same: (v: Expr) => boolean;
   /** The value of the line before. */
   target: Expr;
+  /**
+   * Is the line, with `zfix` in place of one term, a straight line in zfix (worked out by numbers
+   * at three values)? false when clearly not, null when the numbers cannot tell. Optional.
+   */
+  linear?: (withZ: Expr) => boolean | null;
 }
 
 const join = (s: string, sp: Span, put: string) => s.slice(0, sp.start) + put + s.slice(sp.end);
@@ -215,6 +220,9 @@ export function stepFix(latex: string, ctx: FixContext): Fix | null {
     if (!sp.many || CALC.test(sp.text)) continue;
     const withZ = ctx.value(join(latex, sp, sp.first ? '\\mathrm{zfix}' : '+\\mathrm{zfix}'));
     if (!withZ) continue;
+    // z is worked out as if the line were a straight line in it: a term inside a root or a
+    // logarithm gives a guess no check passes, after the Compute Engine has worked on it
+    if (ctx.linear?.(withZ) === false) continue;
     try {
       const z0 = withZ.subs({ zfix: 0 });
       const here = unsolvedParts(sym(z0));

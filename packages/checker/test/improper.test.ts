@@ -57,3 +57,121 @@ describe('improper integrals', () => {
     expect(r[1].ms).toBeLessThan(1000);
   });
 });
+
+describe('by parts with limits written without braces', () => {
+  it('quotes the whole written integrand in the message', () => {
+    const r = check([
+      '\\int_1^3x^2\\ln\\left(\\sqrt{1+x^2}\\right)dx',
+      '=\\left[\\frac{1}{3}x^3\\ln\\left(\\sqrt{1+x^2}\\right)\\right]_1^3-\\int_1^32x\\left(\\sqrt{1+x^2}\\ln\\left(\\sqrt{1+x^2}\\right)-\\sqrt{1+x^2}\\right)dx',
+    ]);
+    expect(r[1].status).toBe('error');
+    const m = r[1].issues.map((i) => i.message).join(' ');
+    expect(m).toContain('not $2x\\left(\\sqrt{1+x^2}\\ln');
+    expect(m).toContain('-\\sqrt{1+x^2}\\right)$');
+  });
+});
+
+describe('a limit that changed between two integrals', () => {
+  const last = (lines: string[]) => check(lines).at(-1)!;
+  it('names the lower limit and gives the line with it back', () => {
+    const r = last(['\\int_1^3\\frac{x^4}{3(1+x^2)}dx', '=\\frac{1}{3}\\int_0^3\\frac{x^4}{1+x^2}dx']);
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toBe('The lower limit changed: it should still be $1$, not $0$.');
+    expect(r.issues[0].correct).toContain('\\int_{1}^{3}');
+  });
+  it('names the upper limit', () => {
+    const r = last(['\\int_0^2 x^2dx', '=\\int_0^3 x^2dx']);
+    expect(r.issues[0].message).toBe('The upper limit changed: it should still be $2$, not $3$.');
+  });
+  it('says nothing about limits when an odd function is folded onto half the interval', () => {
+    const r = last(['\\int_{-1}^1 x^3dx', '=2\\int_0^1 x^3dx']);
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).not.toContain('limit');
+  });
+  it('accepts an even function folded onto half the interval', () => {
+    expect(last(['\\int_{-1}^1 x^2dx', '=2\\int_0^1 x^2dx']).status).toBe('ok');
+  });
+});
+
+describe('limits put into a bracket', () => {
+  const last = (lines: string[]) => check(lines).at(-1)!;
+  const F = '[\\frac{1}{3}x^3\\ln(\\sqrt{1+x^2})]_1^3';
+  const rest = '-\\frac{1}{3}\\left(\\frac{20}{3}-\\frac{\\pi}{4}+\\arctan(3)\\right)';
+  it('names both limits when both terms are wrong, with no made-up term', () => {
+    const r = last([`=${F}${rest}`, `=6\\ln(\\sqrt{10})-\\ln(\\sqrt{2})${rest}`]);
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toContain('Put both limits in again: $x = 3$ gives $9\\ln(\\sqrt{10})$');
+    expect(r.issues[0].correct).toContain('9\\ln(\\sqrt{10})');
+    expect(r.issues[0].correct).not.toMatch(/000/);
+  });
+  it('names the lower limit when only that term is wrong', () => {
+    const r = last([`=${F}${rest}`, `=9\\ln(\\sqrt{10})-\\ln(\\sqrt{2})${rest}`]);
+    expect(r.issues[0].message).toMatch(/^At the lower limit \$x = 1\$/);
+  });
+  it('names the upper limit when only that term is wrong', () => {
+    const r = last([`=${F}${rest}`, `=6\\ln(\\sqrt{10})-\\frac{1}{3}\\ln(\\sqrt{2})${rest}`]);
+    expect(r.issues[0].message).toMatch(/^At the upper limit \$x = 3\$ the bracket gives \$9\\ln\(\\sqrt\{10\}\)\$, so the term \$6\\ln/);
+  });
+  it('blames the wrong term, not the right one', () => {
+    const r = last(['[x^3]_1^2', '=8-2']);
+    expect(r.issues[0].message).toBe('At the lower limit $x = 1$ the bracket gives $1$, so the term $-2$ should be $-1$.');
+    expect(r.issues[0].correct).toBe('8-1');
+  });
+  it('accepts the limits put in right', () => {
+    expect(last([`=${F}${rest}`, `=9\\ln(\\sqrt{10})-\\frac{1}{3}\\ln(\\sqrt{2})${rest}`]).status).toBe('ok');
+  });
+});
+
+describe('limits put into a bracket, sign only', () => {
+  it('calls a term with only its sign wrong a sign error', () => {
+    const r = check(['[x^3]_1^2', '=8+1']).at(-1)!;
+    expect(r.issues[0].message).toMatch(/^Sign error/);
+  });
+});
+
+describe('the logarithm of a negative number', () => {
+  const I = '\\int_{\\sqrt{2}}^2\\left(-2q-4+\\frac{4}{1-q}\\right)dq';
+  it('flags ln(1 − q) on an interval where 1 − q < 0, and offers ln|1 − q|', () => {
+    const r = check([I, '=[-q^2-4q-4\\ln(1-q)]_{\\sqrt{2}}^2'])[1];
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toBe('$\\ln(1-q)$ is not defined here: $1-q < 0$ for every $q$ from $\\sqrt{2}$ to $2$. Write $\\ln|1-q|$.');
+    expect(r.issues[0].correct).toBe('[-q^2-4q-4\\ln\\left|1-q\\right|]_{\\sqrt{2}}^2');
+  });
+  it('flags ln of a negative number put in', () => {
+    const r = check(['[-q^2-4q-4\\ln(1-q)]_{\\sqrt{2}}^2', '=-4-8+2+4\\sqrt{2}+4\\ln(1-\\sqrt{2})'])[1];
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toMatch(/^\$1-\\sqrt\{2\} < 0\$, so/);
+    expect(r.issues[0].correct).toBe('-4-8+2+4\\sqrt{2}+4\\ln\\left|1-\\sqrt{2}\\right|');
+  });
+  it('accepts ln|1 − q| and ln(q − 1)', () => {
+    expect(check([I, '=[-q^2-4q-4\\ln|1-q|]_{\\sqrt{2}}^2', '=-4-8+2+4\\sqrt{2}+4\\ln|1-\\sqrt{2}|']).map((r) => r.status)).toEqual(['ok', 'ok', 'ok']);
+    expect(check([I, '=[-q^2-4q-4\\ln(q-1)]_{\\sqrt{2}}^2', '=-4-8+2+4\\sqrt{2}+4\\ln(\\sqrt{2}-1)']).map((r) => r.status)).toEqual(['ok', 'ok', 'ok']);
+  });
+  it('flags ln x on a negative interval', () => {
+    expect(check(['\\int_{-2}^{-1}\\frac{1}{x}dx', '=[\\ln x]_{-2}^{-1}'])[1].issues[0].message).toMatch(/^\$\\ln\(x\)\$ is not defined here/);
+  });
+  it('says nothing when the line before is not real either', () => {
+    expect(check(['\\ln(-1)', '=\\ln(-1)']).at(-1)!.issues.every((i) => i.diagnosis?.kind !== 'log-negative')).toBe(true);
+  });
+});
+
+describe('the square root of a negative expression', () => {
+  const A = '\\int_0^2\\frac{-x^2+x}{\\sqrt{2+2x-x^2}}dx';
+  it('flags a completed square with the sign the wrong way round, and turns it', () => {
+    const r = check([A, '=\\int_0^2\\frac{-x(x-1)}{\\sqrt{(x-1)^2-3}}dx'])[1];
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toBe(
+      '$\\sqrt{(x-1)^2-3}$ is not defined: $(x-1)^2-3 < 0$ for every $x$ from $0$ to $2$. The sign under the root is the wrong way round: it should be $3-(x-1)^2$.',
+    );
+    expect(r.issues[0].correct).toBe('\\int_0^2\\frac{-x(x-1)}{\\sqrt{3-(x-1)^2}}dx');
+  });
+  it('accepts the square completed right', () => {
+    expect(check([A, '=\\int_0^2\\frac{-x(x-1)}{\\sqrt{3-(x-1)^2}}dx']).map((r) => r.status)).toEqual(['ok', 'ok']);
+  });
+  it('flags the root of a negative number put in', () => {
+    expect(check(['2', '=\\sqrt{-3}+2-\\sqrt{-3}']).at(-1)!.issues[0].message).toMatch(/^\$\\sqrt\{-3\}\$ is not defined/);
+  });
+  it('accepts a root that is negative only outside the interval', () => {
+    expect(check(['\\int_2^3\\sqrt{x^2-4}dx', '=\\int_2^3\\sqrt{(x-2)(x+2)}dx']).map((r) => r.status)).toEqual(['ok', 'ok']);
+  });
+});

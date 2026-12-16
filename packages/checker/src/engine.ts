@@ -116,6 +116,30 @@ const checkedIntegrals = new Map<string, unknown>();
  * usual way, so nothing decided changes.
  */
 export const quickIntegrals = { on: false };
+
+/**
+ * Tanh-sinh quadrature on [a, b] with step h: the points crowd towards the ends and never reach
+ * them, so an integrand like \sqrt{x^2-1} on [1, 3] (a root at an end) converges fast, where
+ * Gauss–Legendre needs far more points.
+ */
+function tanhSinh(f: Expr, v: string, a: number, b: number, h: number): [number, number] {
+  const c = (a + b) / 2;
+  const d = (b - a) / 2;
+  let re = 0;
+  let im = 0;
+  for (let k = -Math.ceil(3.2 / h); k <= Math.ceil(3.2 / h); k++) {
+    const t = k * h;
+    const u = (Math.PI / 2) * Math.sinh(t);
+    const x = Math.tanh(u);
+    const w = ((Math.PI / 2) * Math.cosh(t)) / Math.cosh(u) ** 2;
+    if (w < 1e-300 || Math.abs(x) >= 1) continue;
+    const z = numAt(f, { [v]: c + d * x }, true);
+    if (z.length !== 2 || !z.every(Number.isFinite)) return [NaN, NaN];
+    re += w * z[0];
+    im += w * z[1];
+  }
+  return [re * d * h, im * d * h];
+}
 const quickValues = new Map<string, unknown>();
 function quickValue(k: unknown[], key: string): unknown {
   if (quickValues.has(key)) return quickValues.get(key);
@@ -133,7 +157,15 @@ function quickValue(k: unknown[], key: string): unknown {
       const fine = quad(f, v, a, b, 48);
       const scale = 1 + Math.abs(fine[0]) + Math.abs(fine[1]);
       const stable = fine.every(Number.isFinite) && Math.abs(coarse[0] - fine[0]) + Math.abs(coarse[1] - fine[1]) < 1e-9 * scale;
-      if (stable) out = Math.abs(fine[1]) < 1e-12 * scale ? fine[0] : ['Complex', fine[0], fine[1]];
+      let best: [number, number] | null = stable ? fine : null;
+      if (!best) {
+        // an end where the integrand has a root or another kink: tanh-sinh, two step sizes
+        const half = tanhSinh(f, v, a, b, 1 / 16);
+        const quarter = tanhSinh(f, v, a, b, 1 / 32);
+        const sc = 1 + Math.abs(quarter[0]) + Math.abs(quarter[1]);
+        if (quarter.every(Number.isFinite) && Math.abs(half[0] - quarter[0]) + Math.abs(half[1] - quarter[1]) < 1e-10 * sc) best = quarter;
+      }
+      if (best) out = Math.abs(best[1]) < 1e-12 * (1 + Math.abs(best[0]) + Math.abs(best[1])) ? best[0] : ['Complex', best[0], best[1]];
     }
   } catch {
     out = null;
@@ -431,6 +463,47 @@ function slowNumAt(e: Expr, pt: Record<string, number>, complex: boolean): numbe
   return out;
 }
 
+/**
+ * Has the expression a definite integral (number limits, one variable) whose integrand is not
+ * real anywhere inside its interval, with the imaginary part of one sign at every point tried?
+ * Then that integral has a non-zero imaginary part, so the expression is not real either (unless
+ * another such integral cancels it: only one is allowed). A candidate correction such as
+ * \sqrt{1-x^2} on [1, 3] is dropped with this before the Compute Engine works on it for 0.5 s.
+ */
+export function nonRealIntegral(e: Expr): boolean {
+  const found: unknown[][] = [];
+  const walk = (j: unknown) => {
+    if (!Array.isArray(j)) return;
+    if (j[0] === 'Integrate') found.push(j);
+    j.slice(1).forEach(walk);
+  };
+  walk(e.json);
+  if (found.length !== 1) return false;
+  const k = found[0];
+  try {
+    if (!Array.isArray(k[1]) || k[1][0] !== 'Function' || typeof k[1][2] !== 'string') return false;
+    const lim = k[2];
+    if (!Array.isArray(lim) || lim[0] !== 'Limits' || lim[1] !== k[1][2] || lim.length !== 4) return false;
+    const v = k[1][2];
+    const f = ce.box(unblock(k[1][1]) as Parameters<typeof ce.box>[0]);
+    if (!symbolsOf(f).every((u) => u === v)) return false;
+    const a = num(ce.box(lim[2] as Parameters<typeof ce.box>[0]));
+    const b = num(ce.box(lim[3] as Parameters<typeof ce.box>[0]));
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a === b) return false;
+    let sign = 0;
+    for (let n = 1; n <= 9; n++) {
+      const z = numAt(f, { [v]: a + ((b - a) * n) / 10 }, true);
+      if (z.length !== 2 || !z.every(Number.isFinite)) return false;
+      const s = Math.abs(z[1]) <= 1e-9 * (1 + Math.abs(z[0])) ? 0 : Math.sign(z[1]);
+      if (s === 0 || (sign !== 0 && s !== sign)) return false;
+      sign = s;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const INFINITE = new Set(['PositiveInfinity', 'NegativeInfinity', 'ComplexInfinity']);
 const isInfinite = (j: unknown): boolean => (typeof j === 'string' ? INFINITE.has(j) : Array.isArray(j) && j[0] === 'Negate' && isInfinite(j[1]));
 /** The expression inside a function's ["Block", …]. */
@@ -550,9 +623,14 @@ export function identical(a: Expr, b: Expr, opts: CompareOptions = {}): boolean 
   const vars = allVars(A, B);
   // With the imaginary unit in it, the values are complex: compare both parts.
   const complex = /ImaginaryUnit|"Complex"/.test(JSON.stringify([A.json, B.json]));
-  const ranges: [number, number][] = [[0.35, 2.65], [1.5, 12]];
-  for (const range of ranges) {
-    const all = vars.length ? samplePoints(vars, SAMPLES, sign, range) : [{}];
+  const ranges: [number, number, number][] = [
+    [0.35, 2.65, SAMPLES],
+    [1.5, 12, SAMPLES],
+  ];
+  // a condition on the line (u ∈ [−π/2, π/2]) can leave too few of those: many points on both sides of 0
+  if (where && vars.length) ranges.push([-12, 12, 400]);
+  for (const [lo, hi, n] of ranges) {
+    const all = vars.length ? samplePoints(vars, n, sign, [lo, hi]) : [{}];
     const pts = where ? all.filter(where) : all;
     const diffs: number[] = [];
     let scale = 1;

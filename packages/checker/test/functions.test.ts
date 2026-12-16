@@ -93,3 +93,69 @@ describe('functions defined in the exercise', () => {
     expect(check(['f(x)=x^3', 'f´(x)=3x'])[1].status).toBe('error');
   });
 });
+
+describe('f after F, with an implication', () => {
+  it('checks f as the derivative of F', () => {
+    expect(check(['F(x)=\\ln\\left(\\frac{x}{4}\\right)', '\\implies f(x)=\\frac{1}{x}']).map((r) => r.status)).toEqual(['ok', 'ok']);
+    const r = check(['F(x)=x^3', '\\Rightarrow f(x)=2x^2'])[1];
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toBe("Not the derivative of $F$: $F'(x) = 3x^2$, so $f(x)$ should be $3x^2$.");
+    expect(r.issues[0].correct).toBe('f(x) = 3x^2');
+  });
+  it('differentiates with respect to the one letter F has, when it has no x', () => {
+    const r = check(['F(x)=\\ln\\left(\\frac{n}{4}\\right)', '\\implies f(x)=\\frac{1}{\\frac{n}{4}}'])[1];
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toContain('should be $\\frac{1}{n}$');
+    expect(r.notes.map((n) => n.message)).toContain('$F(x)$ has no $x$ in it: differentiated with respect to $n$.');
+  });
+  it('reads f without an implication as a definition of its own', () => {
+    const r = check(['F(x)=x^3', 'f(x)=2x^2'])[1];
+    expect(r.status).toBe('ok');
+    expect(r.notes.map((n) => n.message)).toContain('Definition of $f(x)$.');
+  });
+});
+
+describe('an estimate of a sum by an integral', () => {
+  const head = ['F(n)=\\ln\\left(\\frac{n}{4}\\right)', '\\implies f(n)=\\frac{1}{n}'];
+  it('finds the sums the wrong way round', () => {
+    const r = check([...head, '\\sum_{k=1}^{n}f(k)\\le\\int_1^nf(x)dx\\le\\sum_{k=2}^{n-1}f(k)']).at(-1)!;
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toBe(
+      'This does not hold for $n = 3$: $\\sum_{k=1}^{n}f(k)$ is $1.833$ and $\\int_1^nf(x)dx$ is $1.099$, so not $1.833 \\le 1.099$.',
+    );
+  });
+  it('accepts the estimate for a decreasing f', () => {
+    const r = check([...head, '\\sum_{k=2}^{n}f(k)\\le\\int_1^nf(x)dx\\le\\sum_{k=1}^{n-1}f(k)']).at(-1)!;
+    expect(r.status).toBe('ok');
+    expect(r.notes.map((n) => n.message)).toContain('Checked for $n = 2, \\dots, 13$.');
+  });
+  it('leaves an inequality with one sum alone (it may be one to solve)', () => {
+    expect(check(['\\sum_{k=1}^{n}\\frac{1}{k}\\le\\ln n']).at(-1)!.issues).toEqual([]);
+  });
+});
+
+describe('f and F after an implication, more forms', () => {
+  const st = (lines: string[]) => check(lines).map((r) => r.status).join(',');
+  it('checks a chain once: one part being F′ is enough, the links do the rest', () => {
+    expect(st(['F(x)=x^3', "\\implies f(x)=F'(x)=3x^2"])).toBe('ok,ok');
+    const r = check(['F(x)=x^3', "\\implies f(x)=F'(x)=2x^2"])[1];
+    expect(r.status).toBe('error');
+    expect(r.issues).toHaveLength(1);
+    expect(check(['F(x)=x^3', '\\implies f(x)=2x^2=2x^2'])[1].issues[0].message).toMatch(/^Not the derivative of \$F\$/);
+  });
+  it('makes a wrong antiderivative after an implication an error, and a warning without one', () => {
+    expect(st(['f(x)=3x^2', '\\implies F(x)=x^2'])).toBe('ok,error');
+    expect(st(['f(x)=3x^2', 'F(x)=x^2'])).toBe('ok,warning');
+    expect(st(['f(x)=3x^2', '\\implies F(x)=x^3+C'])).toBe('ok,ok');
+  });
+  it('works for any letter, another variable, a subscript and \\therefore', () => {
+    expect(st(['G(x)=\\sin x', '\\Rightarrow g(x)=\\cos x'])).toBe('ok,ok');
+    expect(st(['F(t)=t^3', '\\implies f(x)=3x^2'])).toBe('ok,ok');
+    expect(st(['F_1(x)=x^3', '\\implies f_1(x)=3x^2'])).toBe('ok,ok');
+    expect(st(['F_{1}(x)=x^3', '\\implies f_{1}(x)=2x^2'])).toBe('ok,error');
+    expect(st(['F(x)=x^3', '\\therefore f(x)=3x^2'])).toBe('ok,ok');
+  });
+  it('takes the one letter F has when it has no x, both ways', () => {
+    expect(st(['f(x)=\\frac{1}{n}', '\\implies F(x)=\\ln n'])).toBe('ok,ok');
+  });
+});

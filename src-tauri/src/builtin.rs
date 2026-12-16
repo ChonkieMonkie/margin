@@ -18,7 +18,7 @@
 // user turns Built-in on (not shipped in the installer). Every download is a pinned file checked
 // against a SHA-256 written here, so a changed or damaged file is refused. Downloads go on from
 // where they stopped. The server listens on 127.0.0.1 only, starts on the first explanation and
-// stops after 10 minutes without use, or when Margin quits.
+// stops after 5 minutes without use, or when Margin quits.
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -488,7 +488,7 @@ struct Running {
 
 static SERVER: Mutex<Option<Running>> = Mutex::new(None);
 static WATCH: Once = Once::new();
-const IDLE: Duration = Duration::from_secs(10 * 60);
+const IDLE: Duration = Duration::from_secs(5 * 60);
 
 /// The model file for "small", "large" or a .gguf path the user picked.
 fn model_path(data: &Path, choice: &str) -> Result<PathBuf, String> {

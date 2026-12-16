@@ -87,6 +87,18 @@ describe('side calculations', () => {
     // a negative result after a minus, a sum inside a product: brackets added
     expect(putInto('= 3 - 2x^2', '2x^2', '= -8')).toBe('= 3 - \\left(-8\\right)');
     expect(putInto('= 2\\cdot a', 'a', '= b + c')).toBe('= 2\\cdot \\left(b + c\\right)');
+    // a factor written before or after the piece, with no sign between: brackets added
+    expect(putInto('= A - \\frac{1}{3}\\int_1^3 f\\,dx', '\\int_1^3 f\\,dx', '= \\frac{20}{3}-\\frac{\\pi}{4}+\\arctan(3)')).toBe(
+      '= A - \\frac{1}{3}\\left(\\frac{20}{3}-\\frac{\\pi}{4}+\\arctan(3)\\right)',
+    );
+    expect(putInto('= 2a', 'a', '= b + c')).toBe('= 2\\left(b + c\\right)');
+    expect(putInto('= 2\\, a', 'a', '= b + c')).toBe('= 2\\, \\left(b + c\\right)');
+    expect(putInto('= a x', 'a', '= b + c')).toBe('= \\left(b + c\\right) x');
+    // a sum that stands alone between brackets, signs or relations: no brackets
+    expect(putInto('= 3\\left(a\\right)', 'a', '= b + c')).toBe('= 3\\left(b + c\\right)');
+    expect(putInto('= \\frac{y}{2}', 'y', '= b + c')).toBe('= \\frac{b + c}{2}');
+    expect(putInto('= x + a - 1', 'a', '= b + c')).toBe('= x + b + c - 1');
+    expect(putInto('a \\le 4', 'a', '= b + c')).toBe('b + c \\le 4');
     // a plain sum where the piece stood alone: no brackets
     expect(putInto('= x + a', 'a', '= b + c')).toBe('= x + b + c');
     // the start of the chain gets "=", an equation stays an equation

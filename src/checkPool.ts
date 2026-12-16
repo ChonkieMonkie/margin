@@ -52,10 +52,13 @@ function ask(w: Worker, id: number, latex: string[]): Promise<Checked> {
   });
 }
 
-/** How many workers: the computer's cores less one for the app, at most four. */
+/**
+ * How many workers: half the computer's cores, at most two. Checking every saved version (the
+ * Mistakes page after an update) can take minutes; the rest of the computer stays quick meanwhile.
+ */
 export function poolSize(): number {
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
-  return Math.max(1, Math.min(4, cores - 1));
+  return Math.max(1, Math.min(2, Math.floor(cores / 2)));
 }
 
 /**

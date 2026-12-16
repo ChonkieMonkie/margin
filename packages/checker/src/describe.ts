@@ -57,6 +57,10 @@ export function describe(d: Diagnosis): string {
         ? `Wrong antiderivative: the term ${m(d.term)} should be ${m(d.expected)} (differentiate to check: you get ${m(d.derivative)}, not ${m(d.integrand)}).`
         : `Wrong antiderivative: its derivative is ${m(d.derivative)}, not ${m(d.integrand)}.`;
     case 'limits-changed':
+      if (d.expected[1] === d.got[1] && d.expected[0] !== d.got[0])
+        return `The lower limit changed: it should still be ${m(d.expected[0])}, not ${m(d.got[0])}.`;
+      if (d.expected[0] === d.got[0] && d.expected[1] !== d.got[1])
+        return `The upper limit changed: it should still be ${m(d.expected[1])}, not ${m(d.got[1])}.`;
       return `The limits changed: they should still be ${m(d.expected[0])} and ${m(d.expected[1])}, not ${m(d.got[0])} and ${m(d.got[1])}.`;
     case 'substitution-differential':
       return `After the substitution the integral is in ${m(d.variable)}: write ${m(`d${d.variable}`)} instead of ${m(`d${d.oldVariable}`)}.`;
@@ -108,6 +112,27 @@ export function describe(d: Diagnosis): string {
       return d.how === 'factor'
         ? 'This does not follow from the form above: it is not both of its sides multiplied by the same factor.'
         : `This does not follow from the form above: with the values of ${m(d.names)} that make it right, the two sides differ.`;
+    case 'log-negative':
+      return d.variable
+        ? `${m(`\\ln(${d.arg})`)} is not defined here: ${m(`${d.arg} < 0`)} for every ${m(d.variable)} from ${m(d.lower ?? '')} to ${m(d.upper ?? '')}. Write ${m(`\\ln|${d.arg}|`)}.`
+        : `${m(`${d.arg} < 0`)}, so ${m(`\\ln(${d.arg})`)} is not defined.${d.fromBracket ? ` The antiderivative needs ${m('\\ln|\\,\\cdot\\,|')} here.` : ''}`;
+    case 'root-negative': {
+      const where = d.variable ? ` for every ${m(d.variable)} from ${m(d.lower ?? '')} to ${m(d.upper ?? '')}` : '';
+      const turn = d.expected ? ` The sign under the root is the wrong way round: it should be ${m(d.expected)}.` : '';
+      return `${m(`\\sqrt{${d.arg}}`)} is not defined: ${m(`${d.arg} < 0`)}${where}.${turn}`;
+    }
+    case 'derivative-wrong':
+      return `Not the derivative of ${m(d.of)}: ${m(`${d.of}'(${d.variable}) = ${d.expected}`)}, so ${m(d.name)} should be ${m(d.expected)}.`;
+    case 'estimate-fails':
+      return `This does not hold for ${m(`${d.variable} = ${d.at}`)}: ${m(d.left)} is ${m(d.leftValue)} and ${m(d.right)} is ${m(d.rightValue)}, so not ${m(`${d.leftValue} ${d.relation} ${d.rightValue}`)}.`;
+    case 'bracket-limits': {
+      const at = (v: string, b: string) => m(`${v} = ${b}`);
+      if (d.which === 'upper')
+        return `At the upper limit ${at(d.variable, d.upper)} the bracket gives ${m(d.atUpper)}, so the term ${m(d.got ?? '')} should be ${m(d.expected ?? '')}.`;
+      if (d.which === 'lower')
+        return `At the lower limit ${at(d.variable, d.lower)} the bracket gives ${m(d.atLower)}, so the term ${m(d.got ?? '')} should be ${m(d.expected ?? '')}.`;
+      return `Put both limits in again: ${at(d.variable, d.upper)} gives ${m(d.atUpper)} and ${at(d.variable, d.lower)} gives ${m(d.atLower)}.`;
+    }
     case 'limit-point':
       return `Wrong limit point: ${m(d.variable)} takes the place of the bound ${m(d.bound)}, so it should be ${m(`${d.variable} \\to ${d.expected}`)}, not ${m(`${d.variable} \\to ${d.got}`)}.`;
     case 'limit-side': {

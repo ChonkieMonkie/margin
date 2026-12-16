@@ -520,7 +520,7 @@ function BuiltinBody({ ai, set, status, refresh }: { ai: AiSettings; set: Patch;
             )
             : (
               <>
-                <TestRow ai={ai} help="Starts when you press “Explain more”, stops after 10 minutes without use. The first answer takes a few seconds longer." />
+                <TestRow ai={ai} help="Starts when you press “Explain more”, stops after 5 minutes without use. The first answer takes a few seconds longer." />
                 {!own && (
                   <div className="ai-row">
                     <div className="setting-help">The {name.toLowerCase()} model takes {size(chosen.bytes)} in Margin’s data folder.</div>

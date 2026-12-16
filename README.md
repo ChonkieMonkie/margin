@@ -93,7 +93,7 @@ Download the installer for your system from the [latest release](https://github.
 
 The installers are not signed by Apple or Microsoft (that costs money every year), so the first start needs one extra step.
 
-**macOS** (Apple Silicon: `aarch64.dmg`, Intel: `x64.dmg`)
+**macOS** (Apple Silicon: `aarch64.dmg`; Macs with an Intel processor are no longer supported, the last version for them is 0.8.2)
 
 1. Open the `.dmg` and drag Margin to Applications.
 2. The first time, right-click Margin in Applications and choose **Open**, then **Open** again. If macOS says the app "is damaged", run this once in Terminal:

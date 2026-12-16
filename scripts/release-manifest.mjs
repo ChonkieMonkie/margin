@@ -34,7 +34,12 @@ if (!/^v\d+\.\d+\.\d+$/.test(tag ?? '')) {
 const repo = process.env.GITHUB_REPOSITORY ?? 'ChonkieMonkie/margin';
 const gh = (...args) => execFileSync('gh', [...args, '--repo', repo], { encoding: 'utf8' });
 
-/** Each updater platform key and the release file it installs from. */
+/**
+ * Each updater platform key and the release file it installs from. A key marked optional is left
+ * out when its file is not in the release: Macs with an Intel processor got their last version
+ * in 0.8.2.
+ */
+const OPTIONAL = new Set(['darwin-x86_64', 'darwin-x86_64-app']);
 const PLATFORMS = [
   ['darwin-aarch64', /_aarch64\.app\.tar\.gz$/],
   ['darwin-aarch64-app', /_aarch64\.app\.tar\.gz$/],
@@ -57,7 +62,7 @@ const missing = [];
 for (const [key, pattern] of PLATFORMS) {
   const file = assets.find((n) => pattern.test(n));
   if (!file || !assets.includes(`${file}.sig`)) {
-    missing.push(key);
+    if (!OPTIONAL.has(key)) missing.push(key);
     continue;
   }
   const signature = gh('release', 'download', tag, '--pattern', `${file}.sig`, '--output', '-').trim();

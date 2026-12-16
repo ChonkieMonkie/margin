@@ -14,43 +14,44 @@
 # You should have received a copy of the GNU General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-# Builds installers for Windows, macOS (Apple Silicon and Intel) and Linux when a version tag
-# (v1.2.3) is pushed and uploads them to a draft GitHub release. When all are done, one last job
-# writes the updater manifest (latest.json). Publishing the draft rolls the update out to every
-# installed app. The Windows installer is made with TheBlueBurger's SetupBuilder, built from source.
+# Builds the Linux and Windows installers when a version tag (v1.2.3) is pushed, and uploads them
+# to a draft GitHub release. The macOS build (Apple Silicon) is made on a Mac and uploaded with
+# the maintainer's release script, which then writes the updater manifest (latest.json) once
+# every system is in the draft. Publishing the draft rolls the update out to every installed app.
+# The Windows installer is made with TheBlueBurger's SetupBuilder, built from source.
+# Run by hand ("Run workflow") with a tag to build that tag's Linux and Windows installers again.
 name: Release
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "The version tag to build (v1.2.3)"
+        required: true
+      windows_only:
+        description: "Only Windows (the draft and its Linux files are there already)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+env:
+  # the tag being released: the one pushed, or the one given when run by hand
+  TAG: ${{ inputs.tag || github.ref_name }}
+
 jobs:
-  release:
-    name: Release for ${{ matrix.name }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS (Apple Silicon)
-            platform: macos-latest
-            target: aarch64-apple-darwin
-            args: --target aarch64-apple-darwin
-          - name: macOS (Intel)
-            platform: macos-latest
-            target: x86_64-apple-darwin
-            args: --target x86_64-apple-darwin
-          - name: Linux
-            # The oldest supported Ubuntu keeps the AppImage working on older distributions.
-            platform: ubuntu-22.04
-            target: ""
-            args: ""
-    runs-on: ${{ matrix.platform }}
+  linux:
+    name: Release for Linux
+    if: ${{ !inputs.windows_only }}
+    # The oldest supported Ubuntu keeps the AppImage working on older distributions.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: pnpm/action-setup@v5
 
@@ -60,43 +61,17 @@ jobs:
           cache: pnpm
 
       - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
       - run: pnpm install --frozen-lockfile
-
-      # macOS builds are signed with Margin's own certificate (self-signed, not notarized), so
-      # every release is the same app to macOS. Tauri cannot look up a self-signed certificate
-      # itself, so it is imported into a temporary keychain and Tauri gets its fingerprint.
-      - name: Import the macOS signing certificate
-        if: runner.os == 'macOS'
-        env:
-          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          keychain_password="$(openssl rand -hex 24)"
-          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/signing.p12"
-          security create-keychain -p "$keychain_password" "$keychain"
-          security set-keychain-settings -lut 21600 "$keychain"
-          security unlock-keychain -p "$keychain_password" "$keychain"
-          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -f pkcs12 -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          rm "$RUNNER_TEMP/signing.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          identity="$(security find-identity -p codesigning "$keychain" | awk '/"Margin Code Signing"/ { print $2; exit }')"
-          if [ -z "$identity" ]; then echo "The signing certificate was not found."; exit 1; fi
-          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
 
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -111,33 +86,25 @@ jobs:
           releaseBody: Download the installer for your system below. The builds are not signed by Apple or Microsoft, so see the README for the first-install steps.
           releaseDraft: true
           prerelease: false
-          # latest.json is written once, by the last job: four jobs editing it at the same time
-          # lost entries (v0.6.0)
+          # latest.json is written once, by the release script, when every system is in the draft
           includeUpdaterJson: false
-          args: ${{ matrix.args }}
-
-      # Stops the release if a Mac build came out ad-hoc signed, before the draft is published.
-      - name: Check the macOS signature
-        if: runner.os == 'macOS'
-        run: |
-          app="src-tauri/target/${{ matrix.target }}/release/bundle/macos/Margin.app"
-          codesign --verify --deep --strict "$app"
-          requirement="$(codesign -d -r- "$app" 2>&1)"
-          echo "$requirement"
-          echo "$requirement" | grep -q 'identifier "app.margin.desktop" and certificate leaf'
 
   # Windows: Margin without Tauri's installers, packed by SetupBuilder
   # (https://github.com/TheBlueBurger/win-installer, MIT), with the page and project in
-  # installer/windows. After the other builds, so the draft release exists.
+  # installer/windows. After the Linux build, so the draft release exists.
   windows:
     name: Release for Windows
-    needs: release
+    needs: linux
+    # after the Linux build, or on its own when it was left out
+    if: ${{ !cancelled() && (needs.linux.result == 'success' || needs.linux.result == 'skipped') }}
     runs-on: windows-latest
     env:
       # SetupBuilder v2.8.2, pinned to its commit and built from source
       SETUPBUILDER_COMMIT: efc1eeabcea3b63258fd904d68042d82a3bd228c
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
 
       - uses: pnpm/action-setup@v5
 
@@ -182,23 +149,5 @@ jobs:
           if (-not $setup) { throw 'No setup.exe was built.' }
           pnpm tauri signer sign $setup
           if ($LASTEXITCODE) { throw "Signing failed ($LASTEXITCODE)" }
-          gh release upload $env:GITHUB_REF_NAME $setup "$setup.sig" --clobber
+          gh release upload $env:TAG $setup "$setup.sig" --clobber
           if ($LASTEXITCODE) { throw "Uploading failed ($LASTEXITCODE)" }
-
-  manifest:
-    name: Updater manifest (latest.json)
-    needs: [release, windows]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version-file: .nvmrc
-          # no pnpm in this job: without this, setup-node looks for pnpm to cache and fails (v0.7.0)
-          package-manager-cache: false
-
-      - name: Write latest.json from the uploaded update files
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: node scripts/release-manifest.mjs "$GITHUB_REF_NAME"

@@ -16,9 +16,6 @@
 
 import type { LineResult } from './types';
 
-/** Notes that mark a line as standing on its own (a given value, a definition, a substitution), not as a step. */
-const STANDALONE = /^(Given:|Definition|Substitution)/;
-
 /**
  * For every line: the index of the earlier line with an error that this correct line builds on, or null.
  * A correct step after an error is only correct relative to the wrong line, so the UI says
@@ -39,7 +36,7 @@ export function buildsOnError(results: LineResult[]): (number | null)[] {
       out.push(null);
       return;
     }
-    if (r.status !== 'ok' || r.start || r.notes.some((n) => STANDALONE.test(n.message))) source = null;
+    if (r.status !== 'ok' || r.start || r.notes.some((n) => n.standalone)) source = null;
     out.push(r.status === 'ok' ? source : null);
   });
   return out;

@@ -15,7 +15,7 @@
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import { describe, expect, it } from 'vitest';
-import type { LineResult } from '@margin/checker';
+import type { LineResult, StepKind } from '@margin/checker';
 import { checkExercise } from '../checking';
 import { findMistakes, mistakeName, profile, WEEK_MS, type Found, markTerm } from '../mistakes';
 
@@ -24,7 +24,7 @@ const res = (status: LineResult['status'], kind?: string, step?: string): LineRe
   status,
   notes: [],
   ms: 0,
-  issues: kind ? [{ severity: status === 'ok' ? 'error' : (status as 'error'), diagnosis: { kind } as never, message: '', step: step ? { kind: step, label: '' } : undefined }] : [],
+  issues: kind ? [{ severity: status === 'ok' ? 'error' : (status as 'error'), diagnosis: { kind } as never, message: '', step: step ? { kind: step as StepKind, label: '' } : undefined }] : [],
 });
 
 const NOW = 100 * WEEK_MS;

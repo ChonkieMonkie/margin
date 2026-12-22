@@ -128,3 +128,52 @@ describe('results kept between checks', () => {
     }
   });
 });
+
+describe('a constant named D', () => {
+  const a = '\\frac{x}{(4+x^2)^2}';
+  const f = '\\frac{Ax+B}{4+x^2}+\\frac{Cx+D}{(4+x^2)^2}';
+  it('is a constant of the form, not a derivative, on one line or two', () => {
+    expect(check([`${a}=${f}`, '\\implies(Ax+B)(4+x^2)+Cx+D=x']).map((r) => r.status)).toEqual(['ok', 'ok']);
+    expect(check([a, `=${f}`, '\\implies(Ax+B)(4+x^2)+Cx+D=x']).map((r) => r.status)).toEqual(['ok', 'ok', 'ok']);
+    expect(check([a, f, '\\implies(Ax+B)(4+x^2)+Cx+D=x']).map((r) => r.status)).toEqual(['ok', 'ok', 'ok']);
+  });
+  it('still finds an equation that does not follow from the form', () => {
+    const r = check([a, f, '\\implies(Ax+B)(4+x^2)+Cx+D=2x']);
+    expect(r[2].status).toBe('error');
+    expect(r[2].issues[0].message).toMatch(/^This does not follow from the form above/);
+  });
+});
+
+describe('a form written on the left of "="', () => {
+  const f = '\\frac{A}{x}+\\frac{Bx+C}{3x^2+1}';
+  const a = '\\frac{1}{x(3x^2+1)}';
+  const run = (eq: string, values: string) => check([`${f}=${a}`, eq, '\\iff x^2(3A+B)+xC+A=1', values]);
+  it('is the same form as on the right: the values are checked, not taken as given', () => {
+    const ok = run('\\iff A(3x^2+1)+x(Bx+C)=1', '\\iff A=1,B=-3,C=0');
+    expect(ok.map((r) => r.status)).toEqual(['ok', 'ok', 'ok', 'ok']);
+    expect(ok[0].notes.map((n) => n.message)).toContain('There are values of $A, B, C$ that make this hold for every $x$.');
+    expect(ok[3].notes.map((n) => n.message).join(' ')).not.toContain('Given');
+    const wrong = run('\\iff A(3x^2+1)+x(Bx+C)=1', '\\iff A=1,B=3,C=0');
+    expect(wrong[3].issues[0].message).toBe('Wrong value: it should be $B = -3$, not $3$.');
+  });
+  it('finds an equation that does not follow from it', () => {
+    expect(run('\\iff A(3x^2+1)+x(Bx+C)=2', '\\iff A=1,B=-3,C=0')[1].status).toBe('error');
+  });
+  it('finds an incomplete form on the left', () => {
+    const r = check([`\\frac{A}{x}+\\frac{B}{3x^2+1}=${a}`])[0];
+    expect(r.issues[0]?.diagnosis?.kind).toBe('ansatz-form');
+  });
+});
+
+describe('a law with capital letters is not a form', () => {
+  it('keeps PV = nRT an equation to solve for T', () => {
+    expect(check(['PV=nRT', 'T=\\frac{PV}{nR}']).map((r) => r.status)).toEqual(['ok', 'ok']);
+    expect(check(['nRT=PV', 'T=\\frac{PV}{nR}']).map((r) => r.status)).toEqual(['ok', 'ok']);
+  });
+  it('solves P = U^2/R for R, and names a wrong solution plainly', () => {
+    expect(check(['P=\\frac{U^2}{R}', 'R=\\frac{U^2}{P}']).map((r) => r.status)).toEqual(['ok', 'ok']);
+    const r = check(['P=\\frac{U^2}{R}', 'R=\\frac{U}{P}'])[1];
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).not.toMatch(/No values of/);
+  });
+});

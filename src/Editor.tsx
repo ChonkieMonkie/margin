@@ -316,7 +316,7 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
         checkRunning.current = true;
         const current = linesRef.current;
         const req = ++checkReq.current;
-        void checkLines(current.map((l) => l.latex)).then(({ results: res, follows, parts, ms }) => {
+        void checkLines(current.map((l) => l.latex)).then(({ results: res, follows, parts, ms, failed }) => {
           checkRunning.current = false;
           // the lines changed while this ran: check them again (unless they are back to what this
           // checked), but show these marks meanwhile, so editing during long checks still shows some
@@ -346,7 +346,8 @@ export function Editor({ toolbar, autoCheck, practice, setPractice, ai, onAiCons
             return;
           }
           setChecking(false);
-          if (!readOnlyRef.current) onCheckedRef.current(worstMark(current.map((l, i) => (l.latex.trim() && !isMark(l) ? res[i]?.status : undefined))), parts);
+          // (a check that did not finish says nothing about the solution: the saved mark stays)
+          if (!readOnlyRef.current && !failed) onCheckedRef.current(worstMark(current.map((l, i) => (l.latex.trim() && !isMark(l) ? res[i]?.status : undefined))), parts);
         });
       }, 0);
     };

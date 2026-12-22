@@ -20,3 +20,4 @@ export { hint } from './hints';
 export { buildsOnError } from './follow';
 export { applyCompletion, braceEdit, latexCompletions, nextSlot, splitPasted, type Completion, type TextEdit } from './input';
 export type { Diagnosis, Issue, LineResult, Note, Status, UndecidedReason } from './types';
+export type { StepKind } from './steps';

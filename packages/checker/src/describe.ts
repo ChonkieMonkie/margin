@@ -72,11 +72,14 @@ export function describe(d: Diagnosis): string {
       return `Wrong substitution: ${m(d.text)} should be ${m(d.expected)}.`;
     case 'condition-negative':
       if (d.given) return `Still fails for some values with ${m(d.given)}${d.suggest ? `: try ${m(d.suggest)}` : ''}.`;
+      if (d.at) return `Only true for some values: it fails for ${m(d.at)}.${d.suggest ? ` Add a condition, such as ${m(d.suggest)}.` : ' Say when it holds.'}`;
       return `Only true for some values: it fails for negative values. Add a condition, such as ${m(d.suggest ?? 'x \\ge 0')}.`;
     case 'missing-constant':
       return 'The constant of integration is missing: add $+ C$.';
-    case 'antiderivative-domain':
-      return `Only valid for ${m(`${d.variable} > 0`)}: the integrand also exists for ${m(`${d.variable} < 0`)}, where this antiderivative is not defined.${d.useAbs ? ` Write ${m(`\\ln|${d.variable}|`)} to cover both.` : ''}`;
+    case 'antiderivative-domain': {
+      const u = d.argument ?? d.variable;
+      return `Only valid for ${m(`${u} > 0`)}: the integrand also exists for ${m(`${u} < 0`)}, where this antiderivative is not defined.${d.useAbs ? ` Write ${m(`\\ln|${u}|`)} to cover both.` : ''}`;
+    }
     case 'lost-solutions':
       return `Solutions were lost: before ${d.before.map(m).join(', ')}, now ${d.after.length ? d.after.map(m).join(', ') : 'none'}. Did you divide by something that can be 0?`;
     case 'parameter-set':
@@ -89,6 +92,8 @@ export function describe(d: Diagnosis): string {
       return `Extra solutions appeared: ${d.extra.map(m).join(', ')}. Did you square both sides?`;
     case 'not-equivalent':
       return `Not equivalent: before ${m(d.variable)} = ${d.before.map(m).join(', ') || 'no solution'}, now ${m(d.variable)} = ${d.after.map(m).join(', ') || 'no solution'}.`;
+    case 'divergent-integral':
+      return `This integral has no value: ${m(d.integrand)} goes to infinity at ${m(`${d.variable} = ${d.point}`)}, inside the interval, and the integral diverges there.`;
     case 'does-not-follow':
       return 'This equation does not follow from the one before.';
     case 'differential-missing':
@@ -123,6 +128,8 @@ export function describe(d: Diagnosis): string {
     }
     case 'derivative-wrong':
       return `Not the derivative of ${m(d.of)}: ${m(`${d.of}'(${d.variable}) = ${d.expected}`)}, so ${m(d.name)} should be ${m(d.expected)}.`;
+    case 'limit-does-not-exist':
+      return `This limit does not exist: as ${m(`${d.variable} \\to ${d.point}`)}, ${m(d.expression)} keeps moving between ${m(d.low)} and ${m(d.high)}, however large ${m(d.variable)} gets, so it has no value to equal.`;
     case 'estimate-fails':
       return `This does not hold for ${m(`${d.variable} = ${d.at}`)}: ${m(d.left)} is ${m(d.leftValue)} and ${m(d.right)} is ${m(d.rightValue)}, so not ${m(`${d.leftValue} ${d.relation} ${d.rightValue}`)}.`;
     case 'bracket-limits': {
@@ -161,6 +168,8 @@ export function describe(d: Diagnosis): string {
         'several-unknowns': 'Could not decide: this needs a solver for several unknowns. Take one step at a time (add or subtract the equations, or solve one for a variable).',
         'solver-failed': 'Could not decide: the equation solver gave no answer. Take one step at a time.',
         'symbolic-sum': 'Could not decide: the step uses a sum or product with a symbolic limit. Write out a few terms, or split the step.',
+        'check-failed': 'The check stopped with an internal error, so nothing here was checked. Changing the last line you wrote, or splitting it, may help.',
+        'too-slow': 'The check took too long and was stopped, so nothing here was checked. Splitting the exercise into parts, or the heaviest step into smaller ones, may help.',
         'values-substituted': 'Values were put in here. Write them as given values first (for example m = 2) to have this step checked.',
       }[d.reason];
   }

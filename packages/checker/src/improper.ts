@@ -18,6 +18,7 @@
 // do not cover its interval exactly once, and a limit that goes to another point than the bound it
 // replaces. Only asked for a link that is already known to be wrong, so neither can flag a correct step.
 
+import { unblock } from './mathjson';
 import { ce, num, tex, type Expr } from './engine';
 import type { Diagnosis } from './types';
 
@@ -90,7 +91,7 @@ function limitPointDiagnosis(A: J, B: J): Diagnosis | null {
   for (const t of terms(B)) {
     if (!Array.isArray(t) || t[0] !== 'Limit' || !Array.isArray(t[1]) || t[1][0] !== 'Function' || typeof t[1][2] !== 'string') continue;
     const v = t[1][2];
-    const body = Array.isArray(t[1][1]) && t[1][1][0] === 'Block' ? t[1][1][1] : t[1][1];
+    const body = unblock(t[1][1]);
     const p = piece(body);
     if (!p) continue;
     const lower = p.lo === v && p.hi !== v;

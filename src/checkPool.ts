@@ -16,41 +16,9 @@
 
 // Many checks at once, in several background workers (the Mistakes page works out every saved
 // check the first time, and again after an update). Separate from the editor's worker, so typing
-// is checked as quickly as ever meanwhile. A worker that fails hands its work to the editor's.
+// is checked as quickly as ever meanwhile.
 
-import { checkLines, type Checked } from './checkClient';
-
-type Reply = (Checked & { id: number; ok: true }) | { id: number; ok: false; error: string };
-
-/** One worker for the pool, or null if it cannot start. */
-function start(): Worker | null {
-  try {
-    return new Worker(new URL('./checkWorker.ts', import.meta.url), { type: 'module' });
-  } catch {
-    return null;
-  }
-}
-
-/** One check in this worker; rejects if the worker fails or does not answer in time. */
-function ask(w: Worker, id: number, latex: string[]): Promise<Checked> {
-  return new Promise((resolve, reject) => {
-    // generous: the first check also loads the Compute Engine
-    const timer = setTimeout(() => reject(new Error('no answer')), 60000);
-    w.onmessage = (e: MessageEvent<Reply>) => {
-      if (e.data.id !== id) return;
-      clearTimeout(timer);
-      if (e.data.ok) {
-        const { results, follows, parts, ms } = e.data;
-        resolve({ results, follows, parts, ms });
-      } else reject(new Error(e.data.error));
-    };
-    w.onerror = () => {
-      clearTimeout(timer);
-      reject(new Error('worker failed'));
-    };
-    w.postMessage({ id, latex });
-  });
-}
+import { CheckLane, type Checked } from './checkClient';
 
 /**
  * How many workers: half the computer's cores, at most two. Checking every saved version (the
@@ -63,7 +31,7 @@ export function poolSize(): number {
 
 /**
  * Checks every item, several at a time; `done` gets each result as it comes (in any order), or
- * null for an item that could not be checked at all. Items with the same `group` (the versions of
+ * null for an item whose check did not finish. Items with the same `group` (the versions of
  * one exercise) go to the same worker, in order: they share most lines, and a worker remembers
  * the integrals it has worked out. Stops handing out work when `live()` turns false.
  */
@@ -80,27 +48,18 @@ export async function checkAll(
   });
   // the biggest groups first, so the workers end at about the same time
   const queue = [...groups.values()].sort((a, b) => b.length - a.length);
-  let id = 1;
   const run = async () => {
-    let w = start();
+    const lane = new CheckLane();
     try {
       for (let g = queue.shift(); g && live(); g = queue.shift()) {
         for (const i of g) {
           if (!live()) break;
-          let r: Checked | null;
-          try {
-            r = w ? await ask(w, id++, items[i]) : await checkLines(items[i]);
-          } catch {
-            // this worker is done for: the rest of its share goes to the editor's worker
-            w?.terminate();
-            w = null;
-            r = await checkLines(items[i]).catch(() => null);
-          }
-          if (live()) done(i, r);
+          const r = await lane.check(items[i]);
+          if (live()) done(i, r.failed ? null : r);
         }
       }
     } finally {
-      w?.terminate();
+      lane.close();
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, Math.min(opts.threads ?? poolSize(), queue.length)) }, run));

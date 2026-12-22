@@ -17,6 +17,9 @@
 // Fixed rules that turn a failed check into a concrete reason: a sign error, a dropped term,
 // a wrong antiderivative, limits that were not changed in a substitution ... No AI here.
 
+import { findCall, hasI, hasIntegral } from './mathjson';
+import { scannedRoots } from './numberline';
+import { roundedNumbers } from './relations';
 import {
   allVars,
   branches,
@@ -33,13 +36,19 @@ import {
   onePoint,
   sym,
   tex,
+  exactly,
+  expTrigIntegral,
   type Expr,
   type SubstitutionMap,
+  zeroAt,
 } from './engine';
 import type { Diagnosis } from './types';
 import type { Segment } from './parse';
 
 /** The terms of a sum, as the user wrote them where possible, each with its sign. */
+/** Each term userTerms found in the line as written, in the user's own form (for a term that is 0 once worked out). */
+const asWritten = new WeakMap<Expr, string>();
+
 export function userTerms(seg: { expr: Expr; written: Expr | null }): Expr[] {
   const src = seg.written;
   if (!src) return seg.expr.operator === 'Add' ? [...opsOf(seg.expr)] : [seg.expr];
@@ -56,7 +65,15 @@ export function userTerms(seg: { expr: Expr; written: Expr | null }): Expr[] {
       walk(ops[0], sign === 1 ? -1 : 1);
     } else {
       const t = ce.box(e.json).canonical;
-      out.push(sign === 1 ? t : ce.box(['Negate', t.json]).evaluate());
+      const minus = ce.box(['Negate', t.json]);
+      const term = sign === 1 ? t : hasIntegral(t.json) ? minus : minus.evaluate(); // an integral is not worked out here
+      try {
+        const shown = e.latex;
+        if (shown) asWritten.set(term, sign === 1 ? shown : `-${shown}`);
+      } catch {
+        // shown worked out
+      }
+      out.push(term);
     }
   };
   try {
@@ -80,6 +97,7 @@ function rowsOf(e: Expr): Expr[][] | null {
 }
 
 function matrixDiagnosis(a: Expr, b: Expr): Diagnosis | null {
+  if (hasIntegral(a.json) || hasIntegral(b.json)) return null; // never a matrix
   const ra = rowsOf(a.evaluate());
   const rb = rowsOf(b.evaluate());
   if (!ra || !rb) return null;
@@ -89,7 +107,7 @@ function matrixDiagnosis(a: Expr, b: Expr): Diagnosis | null {
   for (let i = 0; i < ra.length; i++) {
     for (let j = 0; j < ra[i].length; j++) {
       if (identical(ra[i][j], rb[i][j]) === false) {
-        return { kind: 'matrix-entry', row: i + 1, column: j + 1, expected: exactOr(ra[i][j], num(ra[i][j])), got: exactOr(rb[i][j], num(rb[i][j])) };
+        return { kind: 'matrix-entry', row: i + 1, column: j + 1, expected: exactOr(() => ra[i][j], num(ra[i][j])), got: exactOr(() => rb[i][j], num(rb[i][j])) };
       }
     }
   }
@@ -127,17 +145,17 @@ export function diagnose(prev: Segment, next: Segment, A: Expr, B: Expr, subs: S
   if (prevTerms.length > 1) {
     for (const t of prevTerms) if (identical(diff, t, { subs })) return { kind: 'dropped-term', term: tex(t) };
   }
-  if (!vars.length) {
-    const va = num(a);
-    const vb = num(b);
-    return { kind: 'arithmetic', expected: exactOr(a, va), got: exactOr(b, vb) };
-  }
+  // the same values as they are shown: with their integrals worked out exactly
+  const shown = (e: Expr) => exactly(() => sym(e, subs));
+  if (!vars.length) return { kind: 'arithmetic', expected: exactOr(() => shown(A), clean(A, num(a))), got: exactOr(() => shown(B), clean(B, num(b))) };
   // 3) exactly one term of `next` is wrong
   if (nextTerms.length > 1) {
     for (const t of nextTerms) {
       const rest = ce.box(['Subtract', b.json, t.json]);
-      const should = ce.box(['Subtract', a.json, rest.json]).simplify();
-      if (constantRatio(should, t, subs) !== null) return { kind: 'wrong-term', term: tex(t), expected: tex(should) };
+      // by numbers first: simplifying can take 100 ms, and is only for showing the term
+      if (constantRatio(ce.box(['Subtract', a.json, rest.json]), t, subs) === null) continue;
+      const should = ce.box(['Subtract', shown(A).json, ['Subtract', shown(B).json, t.json]]).simplify();
+      return { kind: 'wrong-term', term: tex(t), expected: tex(should) };
     }
   }
   // 4) off by a constant, or by a factor
@@ -152,15 +170,24 @@ export function diagnose(prev: Segment, next: Segment, A: Expr, B: Expr, subs: S
     return { kind: 'wrong-factor', factor: fmt(r) };
   }
   // 5) a missing factor (for example the inner derivative in the chain rule)
-  const q = ce.box(['Divide', a.json, b.json]).simplify();
-  if (tex(q).length < 14 && allVars(q).length) return { kind: 'missing-factor', factor: tex(q), expected: short(a) };
-  return { kind: 'not-equal', expected: short(a) };
+  const [ja, jb] = [shown(A).json, shown(B).json];
+  // with an integral left in it, it is never a short factor
+  const q = hasIntegral(ja) || hasIntegral(jb) ? null : ce.box(['Divide', ja, jb]).simplify();
+  if (q && tex(q).length < 14 && allVars(q).length) return { kind: 'missing-factor', factor: tex(q), expected: short(shown(A)) };
+  return { kind: 'not-equal', expected: short(shown(A)) };
 }
 
-function exactOr(e: Expr, v: number): string {
+/** The value of an integral that is 0 comes out as something like 10^{-17}: 0 then. */
+const clean = (e: Expr, v: number): number => (hasIntegral(e.json) && Math.abs(v) < 1e-14 ? 0 : v);
+
+/** A number for a message: v as it is when that is exact, else the expression when it is short. */
+function exactOr(e: () => Expr, v: number): string {
   const f = fmt(v);
   if (!/[.?]|sqrt/.test(f)) return f;
-  const l = tex(e.simplify());
+  const x = e();
+  // an antiderivative's value can be a page long: it never becomes 24 characters
+  if (hasIntegral(x.json) || JSON.stringify(x.json).length > 600) return f;
+  const l = tex(x.simplify());
   return l.length <= 24 ? l : f;
 }
 
@@ -187,9 +214,13 @@ export function antiderivativeDiagnosis(f: Expr, F: Expr, v: string, subs: Subst
       fixes.push({ term: tex(T), expected: '0' });
       continue;
     }
-    const G = ce.box(['Integrate', needed.json, v]).evaluate();
+    // what one term should have been has a short derivative; a long one takes the engine a second
+    if (JSON.stringify(needed.json).length > 260) continue;
+    const G = expTrigIntegral(needed, v) ?? ce.box(['Integrate', needed.json, v]).evaluate();
     if (G.operator === 'Integrate' || !G.isValid) continue;
-    fixes.push({ term: tex(T), expected: tex(G.simplify()) });
+    // a term that is 0 once worked out ("(\ln u - \ln u)") is named as it was written
+    const named = tex(T) === '0' ? (asWritten.get(T) ?? tex(T)) : tex(T);
+    fixes.push({ term: named, expected: tex(G.simplify()) });
   }
   const best = fixes.sort((a, b) => a.expected.length - b.expected.length)[0];
   if (best) return { kind: 'antiderivative', derivative: short(dF), integrand: tex(f), ...best };
@@ -251,18 +282,18 @@ function solveFor(f: Expr, v: string): Expr[] {
   }
 }
 
+/** The real solutions of f = 0, sorted; null when they cannot be found. */
 export function solutions(f: Expr, v: string): number[] | null {
+  let sols: readonly Expr[] | null = null;
   try {
-    const sols = ce.box(['Equal', f.json, 0]).solve(v);
-    if (!sols) return null;
-    return (sols as Expr[])
-      .map((s) => num(s))
-      .filter(Number.isFinite)
-      .sort((p, q) => p - q);
+    sols = ce.box(['Equal', f.json, 0]).solve(v) as Expr[] | null;
   } catch {
-    return null;
+    /* the scan below */
   }
+  if (!sols?.length) return scannedRoots(f, v) ?? (sols ? [] : null);
+  return sols.map((s) => num(s)).filter(Number.isFinite).sort((p, q) => p - q);
 }
+
 /** Solutions of f = 0 as complex numbers [re, im], sorted (null if the solver fails). */
 function complexSolutions(f: Expr, v: string): [number, number][] | null {
   try {
@@ -276,7 +307,7 @@ function complexSolutions(f: Expr, v: string): [number, number][] | null {
     return null;
   }
 }
-const near = (p: [number, number], q: [number, number]) => Math.abs(p[0] - q[0]) < 1e-7 && Math.abs(p[1] - q[1]) < 1e-7;
+const near = (p: [number, number], q: [number, number]) => Math.hypot(p[0] - q[0], p[1] - q[1]) <= 1e-7 * Math.max(Math.hypot(...p), Math.hypot(...q));
 const cUniq = (a: [number, number][]) => a.filter((z, k) => a.findIndex((w) => near(w, z)) === k);
 const cSubset = (a: [number, number][], b: [number, number][]) => a.every((z) => b.some((w) => near(z, w)));
 /** "1+2i" */
@@ -286,17 +317,35 @@ function cFmt([re, im]: [number, number]): string {
   if (Math.abs(re) < 1e-9) return im < 0 ? `-${i}` : i;
   return `${fmt(re)} ${im < 0 ? '-' : '+'} ${i}`;
 }
-const hasImaginary = (fs: Expr[]) => /ImaginaryUnit|"Complex"|\["Sqrt",-/.test(JSON.stringify(fs.map((f) => f.json)));
+const hasImaginary = (fs: Expr[]) => fs.some((f) => hasI(f.json) || findCall(f.json, (c) => c[0] === 'Sqrt' && typeof c[1] === 'number' && c[1] < 0) !== null);
 
-const uniq = (a: number[]) => a.filter((x, i) => i === 0 || Math.abs(x - a[i - 1]) > 1e-7);
-const sameSet = (a: number[], b: number[]) => {
-  const p = uniq(a);
-  const q = uniq(b);
-  return p.length === q.length && p.every((x, i) => Math.abs(x - q[i]) < 1e-7);
-};
-const subset = (a: number[], b: number[]) => a.every((x) => b.some((y) => Math.abs(x - y) < 1e-7));
+/** The same solution, as far as rounding can tell: relative to the numbers themselves, so 10^{-10} is not 2·10^{-10}. */
+const sameNumber = (a: number, b: number) => Math.abs(a - b) <= 1e-7 * Math.max(Math.abs(a), Math.abs(b));
+const uniq = (a: number[]) => a.filter((x, i) => i === 0 || !sameNumber(x, a[i - 1]));
 
-export type Relation = { ok: true | false | 'warn' | null; diagnosis?: Diagnosis; note?: string };
+export type Relation = { ok: true | false | 'warn' | null; diagnosis?: Diagnosis; note?: string; standalone?: boolean };
+
+/**
+ * A letter the step divided by: with it 0 the old equation always holds, the new one does not
+ * (mgh = mv^2/2 ⇒ gh = v^2/2). Usually meant, since a mass is not 0, so it is only said.
+ */
+function dividedBy(f1: Expr, f2: Expr, vars: string[]): string | null {
+  const zero = ce.box(0);
+  const u = vars.find((x) => identical(f1.subs({ [x]: 0 }), zero) === true && identical(f2.subs({ [x]: 0 }), zero) === false);
+  return u ? `Divided by $${tex(ce.box(u))}$: this holds for $${tex(ce.box(u))} \\ne 0$.` : null;
+}
+
+/**
+ * "x = y" after x^2 = y^2 leaves out x = -y. With several unknowns one of them is usually meant,
+ * so it is only said. Not after taking a root (v = \sqrt{2gh}): the positive one is the custom.
+ */
+function otherSolution(f1: Expr, v: string, taken: Expr): string | null {
+  if (findCall(taken.json, (c) => c[0] === 'Sqrt' || c[0] === 'Root' || (c[0] === 'Power' && Array.isArray(c[2]) && c[2][0] === 'Rational'))) return null;
+  const zero = ce.box(0);
+  // the same with the other sign first: the solver writes -|y| for it
+  const other = [ce.box(['Negate', taken.json]), ...solveFor(f1, v)].find((x) => identical(x, taken) === false && identical(f1.subs({ [v]: x }), zero) === true);
+  return other ? `There is another solution too: $${tex(ce.box(v))} = ${tex(other.simplify())}$.` : null;
+}
 
 /** How the equation f2 = 0 (or a disjunction of them) relates to the previous equation f1 = 0. */
 export function equationRelation(f1s: Expr | Expr[], f2: Expr | Expr[], lhs2?: Expr, rhs2?: Expr): Relation {
@@ -313,11 +362,11 @@ export function equationRelation(f1s: Expr | Expr[], f2: Expr | Expr[], lhs2?: E
   const lhsSymbol = lhs2 ? symbolOf(lhs2) : undefined;
   if (single && vars.length > 1 && lhsSymbol && rhs2 && !Array.isArray(f2)) {
     const v = lhsSymbol;
-    if (!allVars(f1).includes(v)) return { ok: true, note: `Definition of $${v}$.` };
-    if (!allVars(sym(rhs2)).length && allVars(f1).some((u) => u !== v)) return { ok: true, note: `Given: $${v} = ${tex(rhs2)}$.` };
-    const sub = f1.subs({ [v]: rhs2 });
-    const satisfies = identical(sub, ce.box(0));
-    if (satisfies === true) return { ok: true, note: `$${v} = ${tex(rhs2)}$ satisfies the previous equation.` };
+    if (!allVars(f1).includes(v)) return { ok: true, note: `Definition of $${v}$.`, standalone: true };
+    const satisfies = identical(f1.subs({ [v]: rhs2 }), ce.box(0));
+    // a number that makes the old equation hold whatever the other letters are is its solution, not a given value
+    if (satisfies !== true && !allVars(sym(rhs2)).length && allVars(f1).some((u) => u !== v)) return { ok: true, note: `Given: $${v} = ${tex(rhs2)}$.`, standalone: true };
+    if (satisfies === true) return { ok: true, note: dividedBy(f1, f2, vars) ?? otherSolution(f1, v, rhs2) ?? `$${v} = ${tex(rhs2)}$ satisfies the previous equation.` };
     if (satisfies === null) return { ok: null, diagnosis: { kind: 'undecided', reason: 'cannot-evaluate' } };
     const sols = solveFor(f1, v);
     const good = sols.find((sx) => constantRatio(sx, rhs2) !== null) ?? (sols.length === 1 ? sols[0] : undefined);
@@ -343,7 +392,7 @@ export function equationRelation(f1s: Expr | Expr[], f2: Expr | Expr[], lhs2?: E
       const back = sols2.map((sx) => identical(f1.subs({ [v]: sx }), ce.box(0)));
       const forward = sols1.map((sx) => identical(f2.subs({ [v]: sx }), ce.box(0)));
       if ([...back, ...forward].some((r) => r === null)) continue;
-      if ([...back, ...forward].some((r) => r === true)) return { ok: true, note: 'Follows from the previous equation.' };
+      if ([...back, ...forward].some((r) => r === true)) return { ok: true, note: dividedBy(f1, f2, vars) ?? 'Follows from the previous equation.' };
       return { ok: false, diagnosis: { kind: 'does-not-follow' } };
     }
   }
@@ -369,10 +418,17 @@ export function equationRelation(f1s: Expr | Expr[], f2: Expr | Expr[], lhs2?: E
     }
   }
   if (!s1 || !s2 || (!s1.length && !s2.length)) return { ok: null, diagnosis: { kind: 'undecided', reason: 'solver-failed' } };
-  if (sameSet(s1, s2)) return { ok: true, note: `Same solutions: $${v} = ${uniq(s1).map(fmt).join(', ')}$.` };
-  if (subset(s2, s1)) return { ok: 'warn', diagnosis: { kind: 'lost-solutions', before: s1.map(fmt), after: s2.map(fmt) } };
-  if (subset(s1, s2)) {
-    return { ok: 'warn', diagnosis: { kind: 'extra-solutions', extra: s2.filter((x) => !s1.some((y) => Math.abs(x - y) < 1e-7)).map(fmt) } };
-  }
+  // a solution of one equation is one of the other when it is on its list, or fits when it is put in
+  // (the solver may give 0 as 10^{-17})
+  // or when it was rounded to the decimals written ("x = 0.739")
+  const written = [...all1, ...all2].flatMap((f) => roundedNumbers(f.json));
+  const rounded = (x: number, y: number) => written.some(([n, half]) => [x, y].some((z) => sameNumber(Math.abs(z), Math.abs(n))) && Math.abs(x - y) <= half * (1 + 1e-9));
+  const solves = (x: number, list: number[], fs: Expr[]) =>
+    list.some((y) => sameNumber(x, y) || rounded(x, y)) || fs.some((f) => zeroAt(f, { [v]: x }, 1e-12) === true);
+  const lost = s1.filter((x) => !solves(x, s2, all2));
+  const extra = s2.filter((x) => !solves(x, s1, all1));
+  if (!lost.length && !extra.length) return { ok: true, note: `Same solutions: $${v} = ${uniq(s1).map(fmt).join(', ')}$.` };
+  if (!extra.length && s2.length) return { ok: 'warn', diagnosis: { kind: 'lost-solutions', before: s1.map(fmt), after: s2.map(fmt) } };
+  if (!lost.length && s1.length) return { ok: 'warn', diagnosis: { kind: 'extra-solutions', extra: extra.map(fmt) } };
   return { ok: false, diagnosis: { kind: 'not-equivalent', variable: v, before: s1.map(fmt), after: s2.map(fmt) } };
 }

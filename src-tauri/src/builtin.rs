@@ -27,7 +27,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 /// The llama.cpp build: release v1.1.1 is build b12977 (2026-12-04).
@@ -45,8 +45,6 @@ fn llama_archive() -> Option<Pinned> {
     let p = |url: &'static str, sha256, bytes| Pinned { url, sha256, bytes };
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     return Some(p("https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-macos-arm64.tar.gz", "3eca6041c3a4e1a42c56136c34b88c55f5dc52028b8947f3e688548de1d7b1c9", 17066377));
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    return Some(p("https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-macos-x64.tar.gz", "3c8fd1a9910907f13bb47481499222bad2ad47d23772347cb1c16663ace83a0f", 12780508));
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     return Some(p("https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cpu-x64.zip", "1c61e1b217253870cd32b1f8b066c8d9873776b30a3f26720f33468361dd78f8", 25598865));
     #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
@@ -182,10 +180,10 @@ pub fn status(data: &Path) -> Status {
             }
         })
         .collect();
-    let running = SERVER
-        .lock()
-        .ok()
-        .and_then(|s| s.as_ref().map(|r| r.model.clone()));
+    let running = server()
+        .as_ref()
+        .filter(|r| r.ready)
+        .map(|r| r.model.clone());
     Status {
         supported: llama_archive().is_some(),
         llama: server_binary(data).is_some(),
@@ -281,6 +279,10 @@ fn fetch(
             hasher.update(&buf[..n]);
         }
     }
+    if have == bytes {
+        // all of it was there already (Margin was closed just before the check)
+        return keep(&part, dest, have, bytes, &hex(&hasher.finalize()), sha256);
+    }
     let url_parsed = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
     if !download_host_allowed(&url_parsed) {
         return Err("This download address is not allowed.".into());
@@ -327,19 +329,32 @@ fn fetch(
             last = Instant::now();
         }
     }
-    file.flush().map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
     progress(have, bytes);
-    let got = hex(&hasher.finalize());
-    if have != bytes || got != sha256 {
-        fs::remove_file(&part).ok();
-        return Err(if have < bytes {
-            "The download stopped. Try again: it goes on from where it was.".into()
-        } else {
-            "The downloaded file was not the expected one, so it was deleted. Try again.".into()
-        });
+    keep(&part, dest, have, bytes, &hex(&hasher.finalize()), sha256)
+}
+
+/// Gives a downloaded `.part` its real name if it is whole and correct. One that is too short is
+/// left to go on from; a wrong one is deleted.
+fn keep(
+    part: &Path,
+    dest: &Path,
+    have: u64,
+    bytes: u64,
+    got: &str,
+    sha256: &str,
+) -> Result<(), String> {
+    if have < bytes {
+        return Err("The download stopped. Try again: it goes on from where it was.".into());
     }
-    fs::rename(&part, dest).map_err(|e| e.to_string())
+    if have > bytes || got != sha256 {
+        fs::remove_file(part).ok();
+        return Err(
+            "The downloaded file was not the expected one, so it was deleted. Try again.".into(),
+        );
+    }
+    fs::rename(part, dest).map_err(|e| e.to_string())
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -397,10 +412,16 @@ pub fn download(data: &Path, id: &str, progress: &dyn Fn(Progress)) -> Result<()
     if DOWNLOADING.swap(true, Ordering::SeqCst) {
         return Err("A download is already running.".into());
     }
+    // (also if the download panics: otherwise none could start until Margin is restarted)
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            DOWNLOADING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _done = Done;
     CANCEL.store(false, Ordering::SeqCst);
-    let r = download_inner(data, id, progress);
-    DOWNLOADING.store(false, Ordering::SeqCst);
-    r
+    download_inner(data, id, progress)
 }
 
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
@@ -483,12 +504,28 @@ struct Running {
     port: u16,
     /// "small", "large" or the path of the user's own file.
     model: String,
+    /// False while the model loads.
+    ready: bool,
     last_used: Instant,
 }
 
+impl Running {
+    fn kill(mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
 static SERVER: Mutex<Option<Running>> = Mutex::new(None);
+/// Held while a server starts, so two are never started at once. SERVER itself is only held for
+/// a moment at a time: Settings and quitting must not wait for a model to load.
+static STARTING: Mutex<()> = Mutex::new(());
 static WATCH: Once = Once::new();
 const IDLE: Duration = Duration::from_secs(5 * 60);
+
+fn server() -> MutexGuard<'static, Option<Running>> {
+    SERVER.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// The model file for "small", "large" or a .gguf path the user picked.
 fn model_path(data: &Path, choice: &str) -> Result<PathBuf, String> {
@@ -533,22 +570,25 @@ fn healthy(port: u16) -> bool {
 /// The address of a running server for `choice`, starting it if needed.
 pub fn ensure_running(data: &Path, choice: &str) -> Result<String, String> {
     let path = model_path(data, choice)?;
-    let server = server_binary(data)
+    let binary = server_binary(data)
         .ok_or("llama.cpp is not downloaded yet. Download the built-in model in Settings.")?;
-    let mut guard = SERVER.lock().map_err(|e| e.to_string())?;
-    if let Some(r) = guard.as_mut() {
-        if r.model == choice && matches!(r.child.try_wait(), Ok(None)) {
-            r.last_used = Instant::now();
-            return Ok(format!("http://127.0.0.1:{}/v1", r.port));
+    let _one = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+    let old = {
+        let mut now = server();
+        if let Some(r) = now.as_mut() {
+            if r.model == choice && matches!(r.child.try_wait(), Ok(None)) {
+                r.last_used = Instant::now();
+                return Ok(format!("http://127.0.0.1:{}/v1", r.port));
+            }
         }
-    }
-    if let Some(mut r) = guard.take() {
-        r.child.kill().ok();
-        r.child.wait().ok();
+        now.take()
+    };
+    if let Some(r) = old {
+        r.kill();
     }
     let port = free_port()?;
     let log = fs::File::create(ai_dir(data).join("llama-server.log")).map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(&server);
+    let mut cmd = Command::new(&binary);
     cmd.arg("--model")
         .arg(&path)
         .args(["--host", "127.0.0.1", "--port", &port.to_string()])
@@ -561,7 +601,7 @@ pub fn ensure_running(data: &Path, choice: &str) -> Result<String, String> {
             "off",
         ])
         .args(["--no-webui", "--offline"])
-        .current_dir(server.parent().unwrap_or(Path::new(".")))
+        .current_dir(binary.parent().unwrap_or(Path::new(".")))
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log);
@@ -570,39 +610,49 @@ pub fn ensure_running(data: &Path, choice: &str) -> Result<String, String> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // no console window
     }
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| format!("The built-in model could not start ({e})."))?;
     let started = Instant::now();
-    loop {
-        if healthy(port) {
-            break;
-        }
-        if let Ok(Some(_)) = child.try_wait() {
-            return Err("The built-in model could not start. The model file may not work with llama.cpp, or there is not enough memory.".into());
-        }
-        if started.elapsed() > Duration::from_secs(120) {
-            child.kill().ok();
-            child.wait().ok();
-            return Err("The built-in model took too long to start.".into());
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    *guard = Some(Running {
+    *server() = Some(Running {
         child,
         port,
         model: choice.to_string(),
-        last_used: Instant::now(),
+        ready: false,
+        last_used: started,
     });
+    loop {
+        let up = healthy(port);
+        let mut now = server();
+        // stopped meanwhile: Margin is quitting, or the model was deleted
+        let Some(r) = now.as_mut() else {
+            return Err("The built-in model was stopped.".into());
+        };
+        if up {
+            r.ready = true;
+            r.last_used = Instant::now();
+            break;
+        }
+        if let Ok(Some(_)) = r.child.try_wait() {
+            now.take();
+            return Err("The built-in model could not start. The model file may not work with llama.cpp, or there is not enough memory.".into());
+        }
+        if started.elapsed() > Duration::from_secs(120) {
+            if let Some(r) = now.take() {
+                r.kill();
+            }
+            return Err("The built-in model took too long to start.".into());
+        }
+        drop(now);
+        std::thread::sleep(Duration::from_millis(250));
+    }
     WATCH.call_once(|| {
         std::thread::spawn(|| loop {
             std::thread::sleep(Duration::from_secs(30));
-            if let Ok(mut g) = SERVER.lock() {
-                if g.as_ref().is_some_and(|r| r.last_used.elapsed() > IDLE) {
-                    if let Some(mut r) = g.take() {
-                        r.child.kill().ok();
-                        r.child.wait().ok();
-                    }
+            let mut now = server();
+            if now.as_ref().is_some_and(|r| r.last_used.elapsed() > IDLE) {
+                if let Some(r) = now.take() {
+                    r.kill();
                 }
             }
         });
@@ -612,20 +662,16 @@ pub fn ensure_running(data: &Path, choice: &str) -> Result<String, String> {
 
 /// Marks the server as just used, so it is not stopped in the middle of a long answer.
 pub fn touch() {
-    if let Ok(mut g) = SERVER.lock() {
-        if let Some(r) = g.as_mut() {
-            r.last_used = Instant::now();
-        }
+    if let Some(r) = server().as_mut() {
+        r.last_used = Instant::now();
     }
 }
 
-/// Stops the server (idle, model deleted, or Margin quitting).
+/// Stops the server (idle, model deleted, or Margin quitting), also one that is still loading.
 pub fn stop() {
-    if let Ok(mut g) = SERVER.lock() {
-        if let Some(mut r) = g.take() {
-            r.child.kill().ok();
-            r.child.wait().ok();
-        }
+    let old = server().take();
+    if let Some(r) = old {
+        r.kill();
     }
 }
 
@@ -657,6 +703,32 @@ mod tests {
         let a = llama_archive().expect("this computer has a llama.cpp build");
         assert_eq!(a.sha256.len(), 64);
         assert!(a.url.contains(LLAMA_BUILD));
+    }
+
+    #[test]
+    fn a_short_download_is_kept_and_a_wrong_one_deleted() {
+        let dir = std::env::temp_dir().join(format!("margin-test-keep-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("model.gguf");
+        let part = part_path(&dest);
+        let sha = hex(&Sha256::digest(b"whole"));
+
+        fs::write(&part, b"who").unwrap();
+        assert!(keep(&part, &dest, 3, 5, "", &sha)
+            .unwrap_err()
+            .contains("goes on"));
+        assert!(part.exists() && !dest.exists());
+
+        fs::write(&part, b"wrong").unwrap();
+        let bad = hex(&Sha256::digest(b"wrong"));
+        assert!(keep(&part, &dest, 5, 5, &bad, &sha).is_err());
+        assert!(!part.exists() && !dest.exists());
+
+        // whole already: no request is made
+        fs::write(&part, b"whole").unwrap();
+        fetch("https://example.invalid/x", &sha, 5, &dest, &|_, _| {}).unwrap();
+        assert!(dest.exists() && !part.exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -18,7 +18,7 @@
 // from the versions the library kept at each check, checked again with today's checker, so it
 // works from the first day and nothing new is stored in the library. Pure: no UI, no storage.
 
-import type { Diagnosis, LineResult } from '@margin/checker';
+import type { Diagnosis, LineResult, StepKind } from '@margin/checker';
 import { findSpot } from './termSpot';
 
 /** One wrong line in one saved version. */
@@ -92,7 +92,7 @@ export function findMistakes(v: { exercise: string; id: number; at: number; line
 }
 
 /** A short name for each kind of mistake, as a row title. */
-const NAMES: Partial<Record<Diagnosis['kind'], string>> = {
+const NAMES: Record<Exclude<Diagnosis['kind'], 'undecided'>, string> = {
   arithmetic: 'An arithmetic slip',
   'integrand-changed': 'The integrand changed',
   'matrix-entry': 'A wrong entry in a matrix',
@@ -122,6 +122,7 @@ const NAMES: Partial<Record<Diagnosis['kind'], string>> = {
   'general-solution-wrong': 'A wrong general solution',
   'general-solution-missing': 'Part of the general solution missing',
   'not-equivalent': 'Not an equivalent equation',
+  'divergent-integral': 'A value for an integral that diverges',
   'does-not-follow': 'Does not follow from the line before',
   'differential-missing': 'A differential left out',
   'limit-side': 'A limit from the wrong side',
@@ -129,6 +130,7 @@ const NAMES: Partial<Record<Diagnosis['kind'], string>> = {
   'limit-point': 'A limit to the wrong point',
   'bracket-limits': 'Limits put in wrongly',
   'estimate-fails': 'An estimate of a sum that does not hold',
+  'limit-does-not-exist': 'A value for a limit that does not exist',
   'derivative-wrong': 'A wrong derivative of F',
   'log-negative': 'The logarithm of a negative number',
   'root-negative': 'The square root of a negative number',
@@ -143,9 +145,9 @@ const NAMES: Partial<Record<Diagnosis['kind'], string>> = {
   'unit-mismatch': 'Units that do not match',
   'unit-conversion': 'A wrong unit conversion',
 };
-export const mistakeName = (kind: string): string => NAMES[kind as Diagnosis['kind']] ?? 'A wrong step';
+export const mistakeName = (kind: string): string => (NAMES as Record<string, string | undefined>)[kind] ?? 'A wrong step';
 
-const STEPS: Record<string, string> = {
+const STEPS: Record<StepKind, string> = {
   substitution: 'Substitution',
   'by-parts': 'Integration by parts',
   antiderivative: 'Finding an antiderivative',
@@ -160,7 +162,7 @@ const STEPS: Record<string, string> = {
   numbers: 'Working out the numbers',
 };
 /** The step a mistake was made in, for the row's second line; "" when the step was not recognised. */
-export const stepName = (kind: string | undefined): string => (kind ? (STEPS[kind] ?? '') : '');
+export const stepName = (kind: string | undefined): string => (kind ? ((STEPS as Record<string, string | undefined>)[kind] ?? '') : '');
 
 /** A mistake as it is counted: once per line and exercise, however many times it was checked. */
 export interface Mistake {

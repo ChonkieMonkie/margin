@@ -14,6 +14,8 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import type { StepKind } from './steps';
+
 /** The verdict for one line. `unknown` means the checker could not decide: it never guesses "ok". */
 export type Status = 'ok' | 'error' | 'warning' | 'unknown';
 
@@ -44,10 +46,15 @@ export type Diagnosis =
   | { kind: 'substitution-limits'; variable: string; expected: [string, string]; got: [string, string] }
   | { kind: 'substitution-integrand'; variable: string; backSubstituted: string; expected: string }
   | { kind: 'substitution-note-wrong'; text: string; expected: string }
-  /** suggest: a condition that would make the step true ("x \\ge 0"); given: the conditions already written, if any. */
-  | { kind: 'condition-negative'; suggest?: string; given?: string }
+  /**
+   * A step that holds on part of the number line only. suggest: a condition that would make it true
+   * ("x \\ge 0"); given: the conditions already written, if any; at: a point where it fails
+   * ("x = 1"), when "for negative values" does not say it.
+   */
+  | { kind: 'condition-negative'; suggest?: string; given?: string; at?: string }
   | { kind: 'missing-constant' }
-  | { kind: 'antiderivative-domain'; variable: string; useAbs: boolean }
+  /** argument: what is inside the logarithm ("x-5"), when it is not the variable itself. */
+  | { kind: 'antiderivative-domain'; variable: string; useAbs: boolean; argument?: string }
   | { kind: 'lost-solutions'; before: string[]; after: string[] }
   | { kind: 'extra-solutions'; extra: string[] }
   | { kind: 'parameter-set'; param: string; set: string }
@@ -55,6 +62,8 @@ export type Diagnosis =
   | { kind: 'general-solution-missing'; variable: string; missing: string[] }
   | { kind: 'not-equivalent'; variable: string; before: string[]; after: string[] }
   | { kind: 'does-not-follow' }
+  /** A definite integral given a value though its integrand goes to infinity at `point`, inside the interval. */
+  | { kind: 'divergent-integral'; variable: string; point: string; integrand: string }
   /** "dt = 8x" in a substitution note: right, but the old differential is missing ("dt = 8x\,dx"). */
   | { kind: 'differential-missing'; expected: string }
   /** A one-sided limit from the side where the expression is not defined: "c \to 1^-" where it must be "c \to 1^+". */
@@ -93,6 +102,12 @@ export type Diagnosis =
    * number n: the two parts `left` and `right` (as written) and their values there.
    */
   | { kind: 'estimate-fails'; variable: string; at: string; left: string; right: string; leftValue: string; rightValue: string; relation: string }
+  /**
+   * A value after a limit at infinity that does not exist: the expression keeps moving between
+   * `low` and `high` (rounded) however far out its variable goes (\lim_{b\to\infty}\ln(4-3\cos b)).
+   */
+  | { kind: 'limit-does-not-exist'; variable: string; point: string; expression: string; low: string; high: string }
+  /** Limits put into a bracket wrongly: F(b) − F(a) with the value at one or both limits not right. */
   | { kind: 'bracket-limits'; variable: string; upper: string; lower: string; atUpper: string; atLower: string; which: 'upper' | 'lower' | 'both'; got?: string; expected?: string }
   | { kind: 'wrong-solve'; variable: string; expected?: string; got: string; detail?: Diagnosis }
   | { kind: 'inequality-turn'; expected: string }
@@ -110,7 +125,10 @@ export type UndecidedReason =
   | 'several-unknowns'
   | 'solver-failed'
   | 'values-substituted'
-  | 'symbolic-sum';
+  | 'symbolic-sum'
+  /** The check itself stopped with an error, or took too long (the app reports these). */
+  | 'check-failed'
+  | 'too-slow';
 
 export interface Issue {
   severity: 'error' | 'warning' | 'unknown';
@@ -125,12 +143,14 @@ export interface Issue {
   /** The correct step with the changed part wrapped in \\mnhl{…}, for showing. */
   correctShown?: string;
   /** The kind of step the checker recognised (by parts, a bracket removed …), with a label for the help. */
-  step?: { kind: string; label: string };
+  step?: { kind: StepKind; label: string };
 }
 
 /** Something the checker understood and used, shown as a quiet note (for example a substitution). */
 export interface Note {
   message: string;
+  /** The line stands on its own (a given value, a definition, a substitution): it is not a step from the line before. */
+  standalone?: boolean;
 }
 
 export interface LineResult {

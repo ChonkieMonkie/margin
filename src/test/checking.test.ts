@@ -63,6 +63,13 @@ describe('side calculations in a check', () => {
     expect(status(checkExercise(pf('1 = A(1-x)+2B', 'A = 0,\\ B = 2')))).toEqual(['-', 'ok', '-', '-', 'ok', 'error', 'error', '-']);
   });
 
+  it('reads a form with a constant named D, written under its fraction without "="', () => {
+    const I = '\\int\\frac{x}{(4+x^2)^2}dx';
+    const pf = (eq: string) => ['%part a', I, '%side', '\\frac{x}{(4+x^2)^2}', '\\frac{Ax+B}{4+x^2}+\\frac{Cx+D}{(4+x^2)^2}', eq, '%endside'];
+    expect(status(checkExercise(pf('\\implies(Ax+B)(4+x^2)+Cx+D=x')))).toEqual(['-', 'ok', '-', '-', 'ok', 'ok', '-']);
+    expect(status(checkExercise(pf('\\implies(Ax+B)(4+x^2)+Cx+D=2x')))).toEqual(['-', 'ok', '-', '-', 'ok', 'error', '-']);
+  });
+
   it('flags an incomplete partial fraction form on the first line of a chain in a side calculation', () => {
     const I = '\\int_0^{1/2}\\frac{1}{-(x-1)}\\frac{1}{4x^2+1}\\cdot 2dx';
     const block = (form: string) => ['%part a', I, '%side', I, '=\\int_0^{1/2}-\\frac{2}{(x-1)(4x^2+1)}dx', form, '%endside'];

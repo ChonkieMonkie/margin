@@ -67,6 +67,19 @@ export function loadSettings(): Settings {
   }
 }
 
+/**
+ * The user's own choice of how long the Trash keeps things; null if it cannot be read (nothing
+ * saved, broken, or a value from another version). The Trash is then not emptied by the default.
+ */
+export function savedTrashDays(): number | null {
+  try {
+    const d = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? 'null') as Partial<Settings> | null;
+    return typeof d?.trashDays === 'number' && TRASH_DAYS.includes(d.trashDays) ? d.trashDays : null;
+  } catch {
+    return null;
+  }
+}
+
 export function saveSettings(s: Settings): void {
   try {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({ v: 1, ...s }));

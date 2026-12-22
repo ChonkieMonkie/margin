@@ -17,13 +17,18 @@
 // The background worker that checks exercises, so typing never waits for the checker.
 
 import { checkExercise } from './checking';
+import type { FromWorker } from './checkClient';
+
+const send = (m: FromWorker) => self.postMessage(m);
 
 self.onmessage = (e: MessageEvent<{ id: number; latex: string[] }>) => {
   const t0 = performance.now();
   try {
     const r = checkExercise(e.data.latex);
-    self.postMessage({ id: e.data.id, ok: true, ...r, ms: performance.now() - t0 });
+    send({ id: e.data.id, ok: true, ...r, ms: performance.now() - t0 });
   } catch (err) {
-    self.postMessage({ id: e.data.id, ok: false, error: err instanceof Error ? err.message : String(err) });
+    send({ id: e.data.id, ok: false, error: err instanceof Error ? err.message : String(err) });
   }
 };
+
+send({ ready: true });

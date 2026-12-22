@@ -43,7 +43,7 @@ import {
 } from './ai';
 import { Dialog } from './Dialog';
 import type { Settings } from './draft';
-import { inApp } from './library/backend';
+import { inApp } from './inApp';
 
 type Patch = (patch: Partial<AiSettings>) => void;
 

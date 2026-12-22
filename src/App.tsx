@@ -24,9 +24,10 @@ import { ExportDialog, PrintDoc, printPage, type PrintJob } from './Export';
 import { Sidebar, UNSORTED, crumbs } from './Sidebar';
 import { Dialog } from './Dialog';
 import { Icon, Logo } from './Marks';
-import { hasSavedView, loadSettings, loadView, saveSettings, saveView, type Settings, type View } from './draft';
+import { hasSavedView, loadSettings, loadView, savedTrashDays, saveSettings, saveView, type Settings, type View } from './draft';
 import { store, useLibrary } from './library/store';
-import { backend, inApp, type StoredVersion } from './library/backend';
+import { inApp } from './inApp';
+import { backend, type StoredVersion } from './library/backend';
 import { HistoryDrawer, dayText, reasonText, timeText, versionLines } from './History';
 import { warmUp } from './checkClient';
 import { UpdateBar } from './UpdateBar';
@@ -66,6 +67,8 @@ export function App() {
   const [page, setPage] = useState<Page>('editor');
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [settings, setSettings] = useState<Settings>(() => loadSettings());
+  /** As saved before this start (the settings are written again, with defaults filled in, just below). */
+  const [trashDays] = useState(() => savedTrashDays());
   const [view, setView] = useState<View>(() => loadView());
   /** Folders keep the open or closed state they had last time; only the very first start opens them. */
   const [restored] = useState(() => hasSavedView());
@@ -103,8 +106,8 @@ export function App() {
   }, [settings]);
   useEffect(() => saveView(view), [view]);
   useEffect(() => {
-    void store.load(loadSettings().trashDays);
-  }, []);
+    void store.load(trashDays);
+  }, [trashDays]);
   useEffect(() => {
     const mq = window.matchMedia(NARROW);
     const on = () => setNarrow(mq.matches);
@@ -199,6 +202,7 @@ export function App() {
   const newExercise = useCallback(
     (folder: string | null, init?: { title: string; lines: string[] }) => {
       // A folder from the menu, else next to the exercise you have open.
+      if (!state.ready) return;
       const target = folder ?? exercise?.folder ?? null;
       leaveThen(() => {
         void store.createExercise(target && isLive(lib, target) ? target : null, init).then((id) => {
@@ -207,7 +211,7 @@ export function App() {
         });
       });
     },
-    [exercise, leaveThen, lib, show],
+    [exercise, leaveThen, lib, show, state.ready],
   );
 
   const trash = useCallback((id: string) => void store.trash(id), []);
@@ -297,7 +301,11 @@ export function App() {
             return;
           }
           if (l.current) await store.leave(l.current, 'close');
-          await store.flush();
+          // what could not be written would be lost: ask first
+          if (!(await store.flush()) && store.hasUnsaved()) {
+            e.preventDefault();
+            setClosing(true);
+          }
         })
         .then((u) => (cancelled ? u() : (off = u))),
     );
@@ -321,7 +329,8 @@ export function App() {
     const l = latest.current;
     for (const id of l.unsaved) await store.save(id);
     if (l.current) await store.leave(l.current, 'close');
-    await store.flush();
+    // (what went wrong is shown; the update is still there to install later)
+    if (!(await store.flush()) && store.hasUnsaved()) return;
     await restartApp();
   };
 
@@ -398,7 +407,7 @@ export function App() {
               >
                 <Icon name="bookmark" />
               </button>
-              <SaveState autosave={settings.autosave} unsaved={unsaved} saving={state.saving} />
+              <SaveState autosave={settings.autosave} unsaved={unsaved} saving={state.saving} failed={state.saveFailed} />
             </div>
           ) : (
             <div className="crumbs">
@@ -497,6 +506,16 @@ export function App() {
               )}
             </div>
           )}
+          {state.openError && page !== 'settings' && page !== 'debug' && (
+            <div className="empty" role="alert">
+              <h2>Your library could not be opened</h2>
+              <p>Your exercises are still in the library file; nothing in it was changed. Another program may be using it, or the disk may be full.</p>
+              <p className="note">{state.openError}</p>
+              <button className="primary" onClick={() => void store.load(trashDays)}>
+                Try again
+              </button>
+            </div>
+          )}
           {page === 'editor' && state.ready && !exercise && (
             <div className="welcome">
               <h2>Start an exercise</h2>
@@ -531,7 +550,7 @@ export function App() {
           {page === 'mistakes' && state.ready && (
             <MistakesPage lib={lib} folder={mistakesIn} setFolder={setMistakesIn} versionCount={state.versions} openVersion={openVersion} />
           )}
-          {page === 'trash' && <TrashPage lib={lib} trashDays={settings.trashDays} openSettings={() => setPage('settings')} />}
+          {page === 'trash' && state.ready && <TrashPage lib={lib} trashDays={settings.trashDays} openSettings={() => setPage('settings')} />}
         </main>
       </div>
 
@@ -588,20 +607,29 @@ export function App() {
               onClick: () => {
                 void (async () => {
                   for (const id of state.unsaved) await store.save(id);
-                  closeWindow();
+                  if ((await store.flush()) || !store.hasUnsaved()) closeWindow();
+                  else setClosing(false);
                 })();
               },
             },
           ]}
         >
-          Autosave is off. If you don’t save, the changes since the last save are lost.
+          {settings.autosave
+            ? 'Some changes could not be saved. Save tries once more; if you close without saving, they are lost.'
+            : 'Autosave is off. If you don’t save, the changes since the last save are lost.'}
         </Dialog>
       )}
     </div>
   );
 }
 
-function SaveState({ autosave, unsaved, saving }: { autosave: boolean; unsaved: boolean; saving: boolean }) {
+function SaveState({ autosave, unsaved, saving, failed }: { autosave: boolean; unsaved: boolean; saving: boolean; failed: boolean }) {
+  if (failed)
+    return (
+      <span className="save-state unsaved" title="The last change could not be saved. Margin keeps it and tries again.">
+        <i /> Not saved
+      </span>
+    );
   if (!autosave && unsaved)
     return (
       <span className="save-state unsaved">

@@ -27,7 +27,7 @@ import { MathLine, MathText } from './Math';
 import { Mark } from './Marks';
 import { crumbs } from './Sidebar';
 import { store } from './library/store';
-import { inApp } from './library/backend';
+import { inApp } from './inApp';
 import { checkLines } from './checkClient';
 import { toTex, type ExportExercise, type ExportOptions } from './exportTex';
 

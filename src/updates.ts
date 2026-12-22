@@ -21,7 +21,7 @@
 // and Settings → Updates.
 
 import { useSyncExternalStore } from 'react';
-import { inApp } from './library/backend';
+import { inApp } from './inApp';
 
 export type UpdateState =
   | { kind: 'idle' }

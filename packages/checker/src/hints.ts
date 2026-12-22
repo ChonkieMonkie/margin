@@ -18,19 +18,21 @@
 // guessing: the sentence only depends on the diagnosis and on whether the step is a derivative
 // or an integral.
 
+import type { StepKind } from './steps';
 import type { Diagnosis } from './types';
 
 export interface HintContext {
   derivative?: boolean;
   integral?: boolean;
   /** The kind of step the checker recognised (steps.ts), for a hint about that step. */
-  step?: string;
+  step?: StepKind;
 }
 
 /** Diagnoses that say only where the line is wrong: the rule of the step says why. */
-const PLAIN = new Set(['integrand-changed', 'sign', 'wrong-term', 'extra-term', 'dropped-term', 'not-equal', 'arithmetic', 'whole-sign', 'off-by-constant', 'wrong-factor', 'missing-factor']);
+const PLAIN = new Set<Diagnosis['kind']>(['integrand-changed', 'sign', 'wrong-term', 'extra-term', 'dropped-term', 'not-equal', 'arithmetic', 'whole-sign', 'off-by-constant', 'wrong-factor', 'missing-factor']);
 
-const STEP_HINTS: Record<string, string> = {
+/** undefined: the step has no rule of its own to name. */
+const STEP_HINTS: Record<StepKind, string | undefined> = {
   'by-parts': 'By parts: ∫u v′ dx = uv − ∫u′v dx. The integral is subtracted, and its integrand is u′ times v.',
   bracket: 'A minus in front of a bracket changes the sign of every term inside it.',
   'common-denominator': 'Over a common denominator, multiply each term by what its own denominator lacks, and keep every sign.',
@@ -41,8 +43,11 @@ const STEP_HINTS: Record<string, string> = {
   expand: 'Multiply every term in one bracket by every term in the other: (a + b)² = a² + 2ab + b².',
   substitution: 'After a substitution, replace every x, the dx and the limits.',
   antiderivative: 'Differentiate your answer: the derivative must be the integrand.',
+  derivative: undefined,
+  numbers: undefined,
 };
 
+/** Every kind is listed, also those with nothing to add: a new one without a hint does not compile. */
 export function hint(d: Diagnosis, ctx: HintContext = {}): string | undefined {
   if (ctx.step && PLAIN.has(d.kind) && STEP_HINTS[ctx.step]) return STEP_HINTS[ctx.step];
   switch (d.kind) {
@@ -91,11 +96,12 @@ export function hint(d: Diagnosis, ctx: HintContext = {}): string | undefined {
       if (/\\(?:Rightarrow|implies|Longrightarrow|to|rightarrow|mapsto)(?![a-zA-Z])/.test(d.text)) return 'Put the old limit into the substitution: if u = g(x), then x = a gives u = g(a).';
       return 'Differentiate the substitution: if u = g(x), then du = g′(x) dx.';
     case 'condition-negative':
+      if (d.at) return 'Some rules hold on part of the number line only: √(a²) is |a|, which is a only where a ≥ 0, and arcsin(sin x) is x only from −π/2 to π/2. Say where the step holds.';
       return 'Rules such as √(x²) = x or ln(ab) = ln a + ln b only hold for positive values: say when the step holds.';
     case 'missing-constant':
       return 'An indefinite integral is only known up to a constant: add + C.';
     case 'antiderivative-domain':
-      return 'ln x exists only for x > 0, but 1/x also exists for x < 0: ln|x| covers both.';
+      return 'ln u exists only for u > 0, but 1/u also exists for u < 0: ln|u| covers both.';
     case 'integrand-changed':
       return 'Only the integrand changed in this step: simplify it on its own and compare factor by factor.';
     case 'lost-solutions':
@@ -109,10 +115,13 @@ export function hint(d: Diagnosis, ctx: HintContext = {}): string | undefined {
     case 'extra-solutions':
       return 'Squaring both sides can add solutions: put each one back into the original equation.';
     case 'not-equivalent':
+      return 'Both equations must have the same solutions: do the same thing to both sides, and put your answer back in to check it.';
     case 'differential-missing':
       return 'dt and dx go together: from t = g(x), dt = g′(x) dx. Without dx the line says dt is a number.';
     case 'does-not-follow':
       return 'Do the same thing to both sides of the equation.';
+    case 'divergent-integral':
+      return 'F(b) − F(a) only works when f is finite on the whole interval. Split at the point where it is not, and write each part as a limit.';
     case 'split-integral':
       return 'Split at a point c inside the interval: ∫ from a to b = ∫ from a to c + ∫ from c to b. The pieces meet at c and cover a to b exactly once.';
     case 'ansatz-form':
@@ -129,6 +138,8 @@ export function hint(d: Diagnosis, ctx: HintContext = {}): string | undefined {
       return 'Check the sign when you complete the square: a + bx − x² = c − (x − d)², not (x − d)² − c.';
     case 'derivative-wrong':
       return 'Differentiate F term by term; inside a logarithm use the chain rule: (ln g)′ = g′/g.';
+    case 'limit-does-not-exist':
+      return 'A limit exists only when the values settle near one number. A periodic part such as cos b keeps them moving, so there is no limit, and an improper integral that leads to it diverges.';
     case 'estimate-fails':
       return 'Draw the rectangles of width 1 under and over the curve. For a decreasing f: the sum from k = 2 to n lies under the integral from 1 to n, the sum from k = 1 to n − 1 over it.';
     case 'bracket-limits':
@@ -149,7 +160,12 @@ export function hint(d: Diagnosis, ctx: HintContext = {}): string | undefined {
       return 'Units follow the same rules as numbers: work them out along with the numbers (m divided by m/s is s).';
     case 'unit-conversion':
       return 'Convert one unit at a time: 1 km = 1000 m and 1 h = 3600 s, so 1 km/h = 1/3.6 m/s.';
+    case 'redefined':
+      return 'One letter, one function: give the new function another name (g, h), or the lines after it can mean either.';
     case 'undecided':
+      return undefined;
+    default:
+      d satisfies never;
       return undefined;
   }
 }

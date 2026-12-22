@@ -20,12 +20,12 @@
 // linear in them, so values at a few points give a linear system. A form no values fit is an
 // error only when the system is clearly inconsistent; anything unclear is "cannot decide".
 
+import { hasCalculus } from './mathjson';
+import { randomNumbers } from './random';
 import { ce, identical, num, sym, symbolsOf, tex, type Expr } from './engine';
 
 /** A name that can be an unknown constant of a form: A, B, C …, or one with an index (A_1). */
 const UNKNOWN = /^[A-Z](_\{?\w+\}?)?$/;
-const CALC = /"(D|Integrate|Limit|Sum|Product|Derivative)"/;
-
 export type Ansatz =
   /** Values that make it hold (`values`: one value each, when there is only one choice). */
   | { kind: 'fits'; names: string[]; variable: string; values: Record<string, Expr> | null }
@@ -35,11 +35,7 @@ export type Ansatz =
 
 /** A fresh generator for each call, so results never depend on call order. */
 function points(vars: string[], n: number): Record<string, number>[] {
-  let state = 20261214;
-  const rand = () => {
-    state = (state * 1103515245 + 12345) % 2147483648;
-    return state / 2147483648;
-  };
+  const rand = randomNumbers(20261214);
   return Array.from({ length: n }, () => Object.fromEntries(vars.map((v) => [v, -3.3 + 6.6 * rand()])));
 }
 
@@ -87,7 +83,7 @@ function leastSquares(M: number[][], r: number[]): { c: number[]; rank: number }
 /** The unknown constants `after` brings in that `before` does not have (A, B, C …). */
 export function freshNames(before: Expr, after: Expr, known: Set<string>): string[] {
   try {
-    if (CALC.test(JSON.stringify(before.json)) || CALC.test(JSON.stringify(after.json))) return [];
+    if (hasCalculus(before.json) || hasCalculus(after.json)) return [];
     const mine = symbolsOf(before);
     // the variable is new too when the other side is a number ("2 = \\frac{A}{x-1} + …")
     return symbolsOf(after).filter((v) => !mine.includes(v) && !known.has(v) && UNKNOWN.test(v)).sort();
@@ -97,7 +93,7 @@ export function freshNames(before: Expr, after: Expr, known: Set<string>): strin
 }
 
 export function solveAnsatz(before: Expr, after: Expr, known: Set<string>): Ansatz | null {
-  if (CALC.test(JSON.stringify(before.json)) || CALC.test(JSON.stringify(after.json))) return null;
+  if (hasCalculus(before.json) || hasCalculus(after.json)) return null;
   const vars = symbolsOf(before);
   const fresh = symbolsOf(after).filter((v) => !vars.includes(v) && !known.has(v));
   if (!vars.length || !fresh.length || !fresh.every((v) => UNKNOWN.test(v)) || vars.some((v) => known.has(v))) return null;

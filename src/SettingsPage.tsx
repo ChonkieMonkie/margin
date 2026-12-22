@@ -195,7 +195,7 @@ function HistorySection({ mistakesSince }: Pick<Props, 'mistakesSince'>) {
     setBusy(true);
     try {
       const n = await store.clearHistory();
-      setDone(n === 0 ? 'There was no older version to delete.' : `Deleted ${n === 1 ? '1 older version' : `${n} older versions`}.`);
+      setDone(n === null ? 'Nothing was deleted: the current text could not be saved first, or the library could not be read.' : n === 0 ? 'There was no older version to delete.' : `Deleted ${n === 1 ? '1 older version' : `${n} older versions`}.`);
     } finally {
       setBusy(false);
       setAsking(false);

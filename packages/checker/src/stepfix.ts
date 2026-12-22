@@ -20,7 +20,8 @@
 // term never does the step's work for the user: terms with an integral, a derivative, a limit or
 // a sum are only flipped, and a line that is one term is never replaced as a whole.
 
-import { ce, num, symbolsOf, sym, tex, type Expr } from './engine';
+import { findCall, hasI, heads, mentions } from './mathjson';
+import { ce, exactly, num, symbolsOf, sym, tex, type Expr } from './engine';
 import type { Diagnosis } from './types';
 
 export interface Span {
@@ -168,9 +169,7 @@ export function signShown(put: string, first: boolean): string {
   return `${m[1]}${sign}${put.slice(m[0].length)}`;
 }
 
-/** The smallest change to the line that makes the step right, or null when there is none. */
 /** What a replacement may not contain: something still to be worked out. */
-const UNSOLVED = /Integrate|"D"|Limit|Sum/;
 const UNSOLVED_HEADS = new Set(['Integrate', 'D', 'Limit', 'Sum']);
 
 /** The integrals, derivatives, limits and sums left in an expression, as sorted MathJSON. */
@@ -185,6 +184,7 @@ function unsolvedParts(e: Expr): string[] {
   return out.sort();
 }
 
+/** The smallest change to the line that makes the step right, or null when there is none. */
 export function stepFix(latex: string, ctx: FixContext): Fix | null {
   const spans = termSpans(latex).filter((sp) => !(sp.start === 0 && sp.end === latex.length && !sp.many));
   const tryIt = (candidate: string): boolean => {
@@ -214,8 +214,15 @@ export function stepFix(latex: string, ctx: FixContext): Fix | null {
   // and the rest of this line keep integrals the Compute Engine cannot work out, and they are not
   // the same integrals (which would cancel), the replacement would keep them: skip it rather than
   // make the Compute Engine work on them for nothing.
-  const unsolved = (e: Expr) => UNSOLVED.test(JSON.stringify(e.json));
-  const before = unsolvedParts(sym(ctx.target));
+  const unsolved = (e: Expr) => findCall(e.json, (c) => UNSOLVED_HEADS.has(c[0])) !== null;
+  const replacement = (withZ: Expr): Expr | null => {
+    const z0 = withZ.subs({ zfix: 0 });
+    const before = unsolvedParts(sym(ctx.target));
+    const here = unsolvedParts(sym(z0));
+    if ((before.length || here.length) && before.join('\n') !== here.join('\n')) return null;
+    const slope = sym(ce.box(['Subtract', withZ.subs({ zfix: 1 }).json, z0.json])).simplify();
+    return sym(ce.box(['Divide', ['Subtract', ctx.target.json, z0.json], slope.json])).simplify();
+  };
   for (const sp of spans) {
     if (!sp.many || CALC.test(sp.text)) continue;
     const withZ = ctx.value(join(latex, sp, sp.first ? '\\mathrm{zfix}' : '+\\mathrm{zfix}'));
@@ -224,14 +231,15 @@ export function stepFix(latex: string, ctx: FixContext): Fix | null {
     // logarithm gives a guess no check passes, after the Compute Engine has worked on it
     if (ctx.linear?.(withZ) === false) continue;
     try {
-      const z0 = withZ.subs({ zfix: 0 });
-      const here = unsolvedParts(sym(z0));
-      if ((before.length || here.length) && before.join('\n') !== here.join('\n')) continue;
-      const slope = sym(ce.box(['Subtract', withZ.subs({ zfix: 1 }).json, z0.json])).simplify();
-      const z = sym(ce.box(['Divide', ['Subtract', ctx.target.json, z0.json], slope.json])).simplify();
-      const zt = simpleNumber(z) ?? tex(z);
+      // by numbers first: the exact form is only worked out for a term that can be used
+      const rough = replacement(withZ);
+      if (!rough || !rough.isValid || rough.operator === 'Add' || rough.operator === 'Subtract' || unsolved(rough)) continue;
+      const plain = simpleNumber(rough);
+      const z = plain === null ? exactly(() => replacement(withZ)) : rough;
+      if (!z) continue;
+      const zt = plain ?? simpleNumber(z) ?? tex(z);
       // one term for one term: a sum in its place would rewrite the line, not fix it
-      if (!z.isValid || zt.length > 40 || z.operator === 'Add' || z.operator === 'Subtract' || unsolved(z) || /Error|zfix/.test(JSON.stringify(z.json))) continue;
+      if (!z.isValid || zt.length > 40 || z.operator === 'Add' || z.operator === 'Subtract' || unsolved(z) || (heads(z.json, 'Error') || mentions(z.json, 'zfix'))) continue;
       const put = zt.startsWith('-') || sp.first ? zt : `+${zt}`;
       const candidate = join(latex, sp, put);
       if (put.replace(/\s/g, '') === sp.text.replace(/\s/g, '')) continue;
@@ -251,7 +259,7 @@ export function stepFix(latex: string, ctx: FixContext): Fix | null {
  * numbers) or 1 as -ln(1/2)/ln 2.
  */
 export function simpleNumber(z: Expr): string | null {
-  if (symbolsOf(z).length || /Complex|ImaginaryUnit/.test(JSON.stringify(z.json))) return null;
+  if (symbolsOf(z).length || hasI(z.json)) return null;
   const v = num(z);
   if (!Number.isFinite(v) || Math.abs(v) > 1e6) return null;
   for (let q = 1; q <= 12; q++) {

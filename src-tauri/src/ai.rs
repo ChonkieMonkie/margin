@@ -313,9 +313,19 @@ fn claude_takes_effort(model: &str) -> bool {
     }
 }
 
-/// The two Claude models that take the server-side refusal fallback.
+/// Claude models that take the server-side refusal fallback, by family (no Haiku does). Newer
+/// versions than those known here are taken to be like the last one.
 fn claude_takes_fallbacks(model: &str) -> bool {
-    matches!(model, "claude-opus-5-5" | "claude-sonnet-5-5")
+    let first = if model.contains("opus") {
+        (5, 0)
+    } else if model.contains("fable") {
+        (5, 1)
+    } else if model.contains("sonnet") {
+        (5, 5)
+    } else {
+        return false;
+    };
+    claude_version(model).is_some_and(|v| v >= first)
 }
 
 /// OpenAI reasoning models (gpt-5 family, o-series): `max_completion_tokens` and `reasoning_effort`.
@@ -392,8 +402,24 @@ pub fn request_body(p: Provider, a: &Ask) -> Value {
 pub enum Piece {
     Text(String),
     Stop(String),
-    Error(String),
+    /// The status the same error has as an answer of its own, and the provider's message.
+    Error(u16, String),
     Nothing,
+}
+
+/// An error in the middle of a stream has a type instead of a status.
+fn error_status(kind: &str) -> u16 {
+    match kind {
+        "authentication_error" | "invalid_api_key" => 401,
+        "billing_error" | "insufficient_quota" => 402,
+        "permission_error" => 403,
+        "not_found_error" | "model_not_found" => 404,
+        "rate_limit_error" | "rate_limit_exceeded" => 429,
+        "overloaded_error" => 529,
+        "api_error" | "server_error" | "timeout_error" => 500,
+        // anything else is shown with the provider's own message
+        _ => 400,
+    }
 }
 
 /// Reads one `data:` payload of a stream.
@@ -405,7 +431,14 @@ pub fn read_event(p: Provider, data: &str) -> Piece {
         return Piece::Nothing;
     };
     if let Some(m) = v.pointer("/error/message").and_then(|m| m.as_str()) {
-        return Piece::Error(m.to_string());
+        // OpenAI says more in "code" than in "type", when it is there
+        let status = ["/error/code", "/error/type"]
+            .iter()
+            .filter_map(|at| v.pointer(at).and_then(|k| k.as_str()))
+            .map(error_status)
+            .find(|s| *s != 400)
+            .unwrap_or(400);
+        return Piece::Error(status, m.to_string());
     }
     match p {
         Provider::Claude => match v["type"].as_str() {
@@ -478,10 +511,10 @@ pub fn ask(
                 on_text(&t);
             }
             Piece::Stop(r) => stop = r,
-            Piece::Error(m) => {
+            Piece::Error(status, m) => {
                 return Err(api_error(
                     p,
-                    500,
+                    status,
                     &json!({ "error": { "message": m } }).to_string(),
                     &a.model,
                 ))
@@ -492,8 +525,27 @@ pub fn ask(
     if stop == "refusal" {
         return Err(format!("{} declined to explain this step.", p.who()));
     }
+    finish(p, text, &stop)
+}
+
+/// The whole answer, or why there is none. One that reached the length limit says so.
+fn finish(p: Provider, text: String, stop: &str) -> Result<String, String> {
+    let cut = matches!(stop, "max_tokens" | "length");
     if text.trim().is_empty() {
-        return Err(format!("{} gave no answer. Try again.", p.who()));
+        return Err(if cut {
+            format!(
+                "{} used the whole length limit before it began to answer. Try again, or pick another model in Settings.",
+                p.who()
+            )
+        } else {
+            format!("{} gave no answer. Try again.", p.who())
+        });
+    }
+    if cut {
+        return Ok(format!(
+            "{}…\n\n(The answer was cut off here: it reached the length limit.)",
+            text.trim_end()
+        ));
     }
     Ok(text)
 }
@@ -608,7 +660,7 @@ mod tests {
                 c,
                 r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#
             ),
-            Piece::Error("Overloaded".into())
+            Piece::Error(529, "Overloaded".into())
         );
         let o = Provider::OpenAi;
         assert_eq!(
@@ -620,6 +672,75 @@ mod tests {
             Piece::Stop("stop".into())
         );
         assert_eq!(read_event(o, "[DONE]"), Piece::Nothing);
+    }
+
+    #[test]
+    fn asks_for_the_fallback_where_the_model_takes_it() {
+        for m in [
+            "claude-opus-5",
+            "claude-opus-5-5",
+            "claude-opus-5-6",
+            "claude-sonnet-5-5",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
+        ] {
+            assert!(claude_takes_fallbacks(m), "{m}");
+        }
+        for m in [
+            "claude-haiku-5-5",
+            "claude-opus-4-8",
+            "claude-sonnet-5",
+            "claude-sonnet-4-20250514",
+            "claude-fable-5",
+        ] {
+            assert!(!claude_takes_fallbacks(m), "{m}");
+        }
+    }
+
+    #[test]
+    fn says_when_an_answer_was_cut_off() {
+        let p = Provider::Claude;
+        assert_eq!(finish(p, "All.".into(), "end_turn").unwrap(), "All.");
+        assert!(finish(p, "Half a".into(), "max_tokens")
+            .unwrap()
+            .starts_with("Half a…"));
+        assert!(finish(Provider::Local, "Half".into(), "length")
+            .unwrap()
+            .contains("cut off"));
+        assert!(finish(p, " ".into(), "max_tokens")
+            .unwrap_err()
+            .contains("length limit"));
+        assert!(finish(p, String::new(), "end_turn")
+            .unwrap_err()
+            .contains("no answer"));
+    }
+
+    #[test]
+    fn explains_errors_in_a_stream() {
+        let said = |p, data| match read_event(p, data) {
+            Piece::Error(status, m) => api_error(
+                p,
+                status,
+                &json!({ "error": { "message": m } }).to_string(),
+                "m",
+            ),
+            other => panic!("{other:?}"),
+        };
+        assert!(said(
+            Provider::Claude,
+            r#"{"type":"error","error":{"type":"rate_limit_error","message":"Slow down"}}"#
+        )
+        .contains("too many requests"));
+        assert!(said(
+            Provider::OpenAi,
+            r#"{"error":{"type":"invalid_request_error","code":"insufficient_quota","message":"x"}}"#
+        )
+        .contains("out of credit"));
+        assert!(said(
+            Provider::Local,
+            r#"{"error":{"message":"the request exceeds the context size"}}"#
+        )
+        .contains("exceeds the context size"));
     }
 
     #[test]

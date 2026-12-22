@@ -15,9 +15,10 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Builds the Linux and Windows installers when a version tag (v1.2.3) is pushed, and uploads them
-# to a draft GitHub release. The macOS build (Apple Silicon) is made on a Mac and uploaded with
-# the maintainer's release script, which then writes the updater manifest (latest.json) once
-# every system is in the draft. Publishing the draft rolls the update out to every installed app.
+# to a draft GitHub release, once the checks (checks.yml) have passed. The macOS build (Apple
+# Silicon) is made on a Mac and uploaded with the maintainer's release script, which then writes
+# the updater manifest (latest.json) once every system is in the draft. Publishing the draft rolls
+# the update out to every installed app.
 # The Windows installer is made with TheBlueBurger's SetupBuilder, built from source.
 # Run by hand ("Run workflow") with a tag to build that tag's Linux and Windows installers again.
 name: Release
@@ -43,8 +44,17 @@ env:
   TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
+  # nothing is built, signed or uploaded from code that does not pass
+  checks:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/checks.yml
+    with:
+      ref: ${{ inputs.tag || github.ref_name }}
+
   linux:
     name: Release for Linux
+    needs: checks
     if: ${{ !inputs.windows_only }}
     # The oldest supported Ubuntu keeps the AppImage working on older distributions.
     runs-on: ubuntu-22.04
@@ -53,7 +63,7 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
       - uses: actions/setup-node@v5
         with:
@@ -65,15 +75,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 
       - run: pnpm install --frozen-lockfile
 
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Signs the update files (not the OS installers). Generated once, kept as repository secrets.
@@ -94,9 +106,9 @@ jobs:
   # installer/windows. After the Linux build, so the draft release exists.
   windows:
     name: Release for Windows
-    needs: linux
+    needs: [checks, linux]
     # after the Linux build, or on its own when it was left out
-    if: ${{ !cancelled() && (needs.linux.result == 'success' || needs.linux.result == 'skipped') }}
+    if: ${{ !cancelled() && needs.checks.result == 'success' && (needs.linux.result == 'success' || needs.linux.result == 'skipped') }}
     runs-on: windows-latest
     env:
       # SetupBuilder v2.8.2, pinned to its commit and built from source
@@ -106,16 +118,18 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
-      - uses: pnpm/action-setup@v5
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
       - uses: actions/setup-node@v5
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: src-tauri
 

@@ -37,6 +37,19 @@ interface Cache {
   app: string;
   found: Record<string, Found[]>;
 }
+/** Kept while it is worked out too, so leaving the page halfway does not lose what is done. Only versions that still exist are kept. */
+function writeCache(found: Record<string, Found[]>, versions: StoredVersion[]): void {
+  const kept: Record<string, Found[]> = {};
+  for (const v of versions) if (found[v.id]) kept[v.id] = found[v.id];
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ app: APP, found: kept }));
+  } catch {
+    // full: it is worked out again next time
+  }
+}
+/** How often it is written while the versions are checked. */
+const KEEP_MS = 3000;
+
 function readCache(): Cache {
   try {
     const c = JSON.parse(localStorage.getItem(CACHE_KEY) ?? '') as Cache;
@@ -66,27 +79,25 @@ function useMistakes(versionCount: number) {
       // several at a time, in their own workers (checkPool.ts)
       const lines = todo.map(versionLines);
       let finished = 0;
+      let keptAt = Date.now();
       await checkAll(
         lines,
         (i, r) => {
           const v = todo[i];
-          cache.found[v.id] = r ? findMistakes({ exercise: v.exercise, id: v.id, at: v.at, lines: lines[i] }, r.results) : [];
+          // (a check that did not finish is not kept: it is tried again the next time)
+          if (r) cache.found[v.id] = findMistakes({ exercise: v.exercise, id: v.id, at: v.at, lines: lines[i] }, r.results);
           finished++;
+          if (Date.now() - keptAt > KEEP_MS) {
+            writeCache(cache.found, versions);
+            keptAt = Date.now();
+          }
           if (finished % 5 === 0 || finished === todo.length) setProgress({ done: finished, total: todo.length });
         },
         { live: () => live, group: (i) => todo[i].exercise },
       );
-      if (!live) return;
-      // only the versions that still exist are kept
-      const kept: Record<string, Found[]> = {};
-      for (const v of versions) kept[v.id] = cache.found[v.id] ?? [];
-      try {
-        localStorage.setItem(CACHE_KEY, JSON.stringify({ app: APP, found: kept }));
-      } catch {
-        // full: it is worked out again next time
-      }
+      if (todo.length) writeCache(cache.found, versions);
       if (live) {
-        setData({ versions, found: Object.values(kept).flat() });
+        setData({ versions, found: versions.flatMap((v) => cache.found[v.id] ?? []) });
         setProgress(null);
       }
     })();

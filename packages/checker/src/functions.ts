@@ -18,13 +18,13 @@
 // lines: values f(3), f(2x), g(f(x)), derivatives f'(x), f''(x), \frac{d}{dx} f(x), and
 // derivatives of integrals with x in a limit (the fundamental theorem of calculus).
 
+import { hasIntegral, mentions, unblock } from './mathjson';
 import { ce, type Expr } from './engine';
 
 export type Funcs = Record<string, { variable: string; body: Expr; latex?: string }>;
 
 type J = unknown;
 const isArr = (j: J): j is J[] => Array.isArray(j);
-const has = (j: J, name: string): boolean => JSON.stringify(j).includes(`"${name}"`);
 
 type Box = Parameters<typeof ce.box>[0];
 const box = (j: J): Expr => ce.box(j as unknown as Box);
@@ -33,9 +33,8 @@ const box = (j: J): Expr => ce.box(j as unknown as Box);
 function ftc(node: J[], x: string): J | null {
   const fn = node[1] as J[];
   const lim = node[2] as J[];
-  if (!isArr(fn) || !isArr(lim) || lim.length < 4 || has(fn, x)) return null;
-  let body = fn[1];
-  if (isArr(body) && body[0] === 'Block' && body.length === 2) body = body[1];
+  if (!isArr(fn) || !isArr(lim) || lim.length < 4 || mentions(fn, x)) return null;
+  const body = unblock(fn[1]);
   const t = fn[2] as string;
   const at = (limit: J) => box(body).subs({ [t]: box(limit) }).json;
   const dl = (limit: J) => ce.box(['D', box(limit).json, x]).evaluate().json;
@@ -49,7 +48,7 @@ function ftc(node: J[], x: string): J | null {
  */
 export function differentiate(e: Expr, x: string): Expr {
   const d = (j: J): J => {
-    if (!isArr(j) || !(JSON.stringify(j).includes('"Integrate"') && has(j, x))) return ce.box(['D', box(j).json, x]).evaluate().json;
+    if (!isArr(j) || !(hasIntegral(j) && mentions(j, x))) return ce.box(['D', box(j).json, x]).evaluate().json;
     const [op, ...args] = j;
     if (op === 'Integrate') {
       const r = ftc(j, x);
@@ -61,7 +60,7 @@ export function differentiate(e: Expr, x: string): Expr {
     if (op === 'Negate') return ['Negate', d(args[0])];
     if (op === 'Multiply') return ['Add', ...args.map((a, k) => ['Multiply', d(a), ...args.filter((_, i) => i !== k)])];
     if (op === 'Divide') return ['Divide', ['Subtract', ['Multiply', d(args[0]), args[1]], ['Multiply', args[0], d(args[1])]], ['Power', args[1], 2]];
-    if (op === 'Power' && !has(args[1], x)) return ['Multiply', args[1], ['Power', args[0], ['Subtract', args[1], 1]], d(args[0])];
+    if (op === 'Power' && !mentions(args[1], x)) return ['Multiply', args[1], ['Power', args[0], ['Subtract', args[1], 1]], d(args[0])];
     if (typeof op === 'string' && args.length === 1) {
       // chain rule: outer'(u) u'
       const outer = ce.box(['D', [op, 'chainfix'], 'chainfix']).evaluate().subs({ chainfix: box(args[0]) });

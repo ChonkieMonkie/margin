@@ -14,68 +14,161 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// Runs checks in the background worker. If the worker cannot start or fails, the check runs on
-// the main thread instead, so checking always works.
+// Runs checks in background workers, so typing never waits for the checker. A check always gets
+// an answer: one that crashes or takes too long gives "cannot decide" on every line, and its
+// worker is replaced. If no worker can start at all, checks run on the main thread instead.
 
+import { describe } from '@margin/checker/describe';
+import type { Diagnosis, LineResult } from '@margin/checker';
 import type { ExerciseCheck } from './checking';
 
-export type Checked = ExerciseCheck & { ms: number };
+/** `failed`: the check itself did not finish, so the marks say nothing about the solution. */
+export type Checked = ExerciseCheck & { ms: number; failed?: boolean };
 
-type Reply = (Checked & { id: number; ok: true }) | { id: number; ok: false; error: string };
+export type FromWorker = { ready: true } | ({ id: number; ok: true } & Checked) | { id: number; ok: false; error: string };
 
-let worker: Worker | null | undefined;
-let nextId = 1;
-const waiting = new Map<number, { latex: string[]; resolve: (r: Checked) => void }>();
+/** The parts of a Worker that are used (a test puts its own in). */
+export type WorkerLike = Pick<Worker, 'postMessage' | 'terminate' | 'onmessage' | 'onerror'>;
+
+/** A worker that has not loaded after this long will not: checks run here instead. */
+const LOAD_MS = 20_000;
+/** A check that takes longer than this is stopped (the slowest known ones take a few seconds). */
+const CHECK_MS = 45_000;
+
+function startWorker(): WorkerLike {
+  return new Worker(new URL('./checkWorker.ts', import.meta.url), { type: 'module' });
+}
+
+/** What a check that did not finish gives: every written line "cannot decide", with the reason. */
+function notChecked(latex: string[], reason: 'check-failed' | 'too-slow', ms: number): Checked {
+  const diagnosis: Diagnosis = { kind: 'undecided', reason };
+  const results = latex.map((line): LineResult | undefined =>
+    line.trim() === '' || line.startsWith('%')
+      ? undefined
+      : { line, status: 'unknown', issues: [{ severity: 'unknown', diagnosis, message: describe(diagnosis) }], notes: [], ms: 0 },
+  );
+  return { results, follows: latex.map(() => null), parts: [], ms, failed: true };
+}
 
 /** On the main thread: loaded only when needed. */
 async function here(latex: string[]): Promise<Checked> {
-  const { checkExercise } = await import('./checking');
   const t0 = performance.now();
-  const r = checkExercise(latex);
-  return { ...r, ms: performance.now() - t0 };
-}
-
-function giveUp() {
-  worker?.terminate();
-  worker = null;
-  for (const [, w] of waiting) void here(w.latex).then(w.resolve);
-  waiting.clear();
-}
-
-function getWorker(): Worker | null {
-  if (worker !== undefined) return worker;
   try {
-    worker = new Worker(new URL('./checkWorker.ts', import.meta.url), { type: 'module' });
-    // A worker that never answers (it could not load) is given up after a while.
-    let answered = false;
-    setTimeout(() => !answered && worker && giveUp(), 8000);
-    worker.onmessage = (e: MessageEvent<Reply>) => {
-      answered = true;
-      const w = waiting.get(e.data.id);
-      if (!w) return;
-      waiting.delete(e.data.id);
-      if (e.data.ok) {
-        const { results, follows, parts, ms } = e.data;
-        w.resolve({ results, follows, parts, ms });
-      } else void here(w.latex).then(w.resolve);
-    };
-    worker.onerror = giveUp;
+    const { checkExercise } = await import('./checking');
+    return { ...checkExercise(latex), ms: performance.now() - t0 };
   } catch {
-    worker = null;
+    return notChecked(latex, 'check-failed', performance.now() - t0);
   }
-  return worker;
 }
 
-/** Checks an exercise's lines. */
-export function checkLines(latex: string[]): Promise<Checked> {
-  const w = getWorker();
-  if (!w) return here(latex);
-  const id = nextId++;
-  return new Promise((resolve) => {
-    waiting.set(id, { latex, resolve });
-    w.postMessage({ id, latex });
-  });
+interface Job {
+  latex: string[];
+  resolve: (r: Checked) => void;
 }
+
+/** One background worker and its queue. The worker gets one check at a time, so the time limit is for that check alone. */
+export class CheckLane {
+  private worker: WorkerLike | null = null;
+  /** True once a worker could not start or load: this lane then works on the main thread. */
+  private noWorker = false;
+  private ready = false;
+  private queue: Job[] = [];
+  private running: { job: Job; id: number; since: number } | null = null;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private nextId = 1;
+
+  constructor(
+    private readonly start: () => WorkerLike = startWorker,
+    private readonly fallback: (latex: string[]) => Promise<Checked> = here,
+  ) {}
+
+  /** Checks an exercise's lines. Never rejects. */
+  check(latex: string[]): Promise<Checked> {
+    return new Promise((resolve) => {
+      this.queue.push({ latex, resolve });
+      this.next();
+    });
+  }
+
+  /** Stops the worker. A lane that is asked again starts a new one. */
+  close(): void {
+    clearTimeout(this.timer);
+    this.worker?.terminate();
+    this.worker = null;
+    this.ready = false;
+  }
+
+  private next(): void {
+    if (this.running) return;
+    const job = this.queue.shift();
+    if (!job) return;
+    const id = this.nextId++;
+    this.running = { job, id, since: performance.now() };
+    if (!this.open()) {
+      void this.fallback(job.latex).then((r) => this.done(id, r));
+      return;
+    }
+    this.worker!.postMessage({ id, latex: job.latex });
+    this.limit();
+  }
+
+  /** The time limit for what is running: loading first, then the check. */
+  private limit(): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => (this.ready ? this.lost('too-slow') : this.lost('check-failed')), this.ready ? CHECK_MS : LOAD_MS);
+  }
+
+  private open(): boolean {
+    if (this.worker) return true;
+    if (this.noWorker) return false;
+    try {
+      const w = this.start();
+      this.worker = w;
+      w.onmessage = (e: MessageEvent<FromWorker>) => {
+        if (w !== this.worker) return;
+        const m = e.data;
+        if ('ready' in m) {
+          this.ready = true;
+          if (this.running) this.limit();
+        } else if (m.ok) {
+          const { results, follows, parts, ms } = m;
+          this.done(m.id, { results, follows, parts, ms });
+        } else if (this.running?.id === m.id) this.done(m.id, notChecked(this.running.job.latex, 'check-failed', 0));
+      };
+      w.onerror = () => w === this.worker && this.lost('check-failed');
+      return true;
+    } catch {
+      this.noWorker = true;
+      return false;
+    }
+  }
+
+  /** The worker crashed, hangs, or never loaded. */
+  private lost(reason: 'check-failed' | 'too-slow'): void {
+    const loaded = this.ready;
+    this.close();
+    const now = this.running;
+    if (!loaded) this.noWorker = true;
+    if (!now) return;
+    // one that never loaded says nothing about the check: it runs here
+    if (!loaded) void this.fallback(now.job.latex).then((r) => this.done(now.id, r));
+    else this.done(now.id, notChecked(now.job.latex, reason, performance.now() - now.since));
+  }
+
+  private done(id: number, r: Checked): void {
+    if (this.running?.id !== id) return;
+    clearTimeout(this.timer);
+    const { job } = this.running;
+    this.running = null;
+    job.resolve(r);
+    this.next();
+  }
+}
+
+const editor = new CheckLane();
+
+/** Checks an exercise's lines, for the editor. Never rejects. */
+export const checkLines = (latex: string[]): Promise<Checked> => editor.check(latex);
 
 /** Starts the worker and the Compute Engine in it early, so the first check is quick. */
 export function warmUp(): void {

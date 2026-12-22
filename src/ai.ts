@@ -20,10 +20,9 @@
 // goes through the Rust core, which holds the API keys (in the system keychain) and only reaches
 // the provider's own host or localhost.
 
+import { inApp } from './inApp';
 import type { Issue } from '@margin/checker';
 
-/** Inside the Tauri app (not the browser preview). */
-const inApp = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export type ProviderId = 'off' | 'claude' | 'openai' | 'local' | 'builtin';
 export type CloudId = 'claude' | 'openai';

@@ -32,22 +32,42 @@ interface Props {
 }
 
 export function Dialog({ title, children, buttons, onCancel }: Props) {
+  const box = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLButtonElement>(null);
+  const cancel = useRef(onCancel);
   useEffect(() => {
+    cancel.current = onCancel;
+  });
+  // once, when it opens: the page behind may draw again (autosave, a check) while it is open
+  useEffect(() => {
+    const before = document.activeElement;
     main.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onCancel();
+        cancel.current();
+        return;
       }
+      if (e.key !== 'Tab') return;
+      // Tab stays in the dialog
+      const stops = [...(box.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), select, a[href]') ?? [])];
+      if (!stops.length) return;
+      const at = stops.indexOf(document.activeElement as HTMLElement);
+      const end = e.shiftKey ? 0 : stops.length - 1;
+      if (at !== -1 && at !== end) return;
+      e.preventDefault();
+      stops[e.shiftKey ? stops.length - 1 : 0].focus();
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onCancel]);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      if (before instanceof HTMLElement && before.isConnected) before.focus();
+    };
+  }, []);
   const mainIndex = buttons.findIndex((b) => b.kind === 'primary' || b.kind === 'danger');
   return (
     <div className="dialog-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
-      <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title">
+      <div ref={box} className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="dialog-title">
         <h2 id="dialog-title">{title}</h2>
         {children && <div className="dialog-body">{children}</div>}
         <div className="dialog-buttons">

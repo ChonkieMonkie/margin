@@ -26,7 +26,7 @@ import {
   encodeStatus,
   event,
   expired,
-  fold,
+  foldEvents,
   legacyDraft,
   PAUSE_MS,
   purgeSubjects,
@@ -39,8 +39,9 @@ import {
   type NewEvent,
   type Snapshot,
   versionDue,
+  withDrafts,
 } from '@margin/library';
-import { backend, type StoredVersion, type Version } from './backend';
+import { backend as appBackend, type Backend, type StoredVersion, type Version } from './backend';
 import { OLD_DRAFT_KEY } from '../draft';
 
 export type SaveState = 'saved' | 'saving' | 'unsaved';
@@ -55,14 +56,21 @@ export interface LibraryState {
   versions: number;
   bytes: number;
   error: string | null;
+  /** The last write of something failed. It is kept, and written again soon. */
+  saveFailed: boolean;
+  /** Why the library could not be opened; nothing can be written until it is. */
+  openError: string | null;
 }
 
 const AUTOSAVE_MS = 1000;
+/** After a failed write (a full disk, a locked file): how long until the next try. */
+const RETRY_MS = 5000;
+const text = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export const uid = () =>
   typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
-class LibraryStore {
+export class LibraryStore {
   private events: LibEvent[] = [];
   private saved = new Map<string, DraftRow>();
   private working = new Map<string, Snapshot>();
@@ -71,14 +79,30 @@ class LibraryStore {
   private autosaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pauseTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pending = 0;
+  /** Events shown on screen that are not stored yet, in order. */
+  private outbox: { at: number; e: NewEvent }[] = [];
+  /** Exercises whose last write failed: their text is in `working` again. */
+  private stuck = new Set<string>();
+  private eventsStuck = false;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The last write asked for: the next one waits for it, so writes reach the file in order. */
+  private tail: Promise<unknown> = Promise.resolve();
   private listeners = new Set<() => void>();
   private versions = 0;
   private bytes = 0;
   private error: string | null = null;
   private ready = false;
+  private openError: string | null = null;
+  /** The library file was read. Before that nothing may be written: what is on screen is not what is in it. */
+  private opened = false;
   private loading: Promise<void> | null = null;
+  private rows = new WeakMap<Snapshot, DraftRow>();
+  /** The library as last built, and what it was built from. */
+  private built: { events: LibEvent[]; tree: Library; drafts: DraftRow[]; lib: Library } | null = null;
   autosave = true;
   private state: LibraryState = this.build();
+
+  constructor(private readonly backend: Backend = appBackend) {}
 
   subscribe = (l: () => void) => {
     this.listeners.add(l);
@@ -87,71 +111,113 @@ class LibraryStore {
   getState = () => this.state;
 
   private build(): LibraryState {
-    const drafts = [...this.saved.values()];
-    for (const [id, w] of this.working) drafts.push(this.row(id, w));
     return {
       ready: this.ready,
-      lib: fold(this.events, drafts),
+      lib: this.library(),
       unsaved: new Set(this.working.keys()),
       saving: this.pending > 0 || this.autosaveTimers.size > 0,
       versions: this.versions,
       bytes: this.bytes,
       error: this.error,
+      saveFailed: this.stuck.size > 0 || this.eventsStuck,
+      openError: this.openError,
     };
+  }
+  /** Built again only from what changed: this runs on every key press. */
+  private library(): Library {
+    const drafts = [...this.saved.values(), ...[...this.working].map(([id, w]) => this.row(id, w))];
+    const old = this.built;
+    if (old?.events === this.events && old.drafts.length === drafts.length && drafts.every((d, i) => d === old.drafts[i])) return old.lib;
+    const tree = old?.events === this.events ? old.tree : foldEvents(this.events);
+    const lib = withDrafts(tree, drafts);
+    this.built = { events: this.events, tree, drafts, lib };
+    return lib;
   }
   private emit() {
     this.state = this.build();
     for (const l of this.listeners) l();
   }
+  /** The row that stores this text; the same one each time it is asked for. */
   private row(id: string, s: Snapshot): DraftRow {
-    return { exercise: id, at: Date.now(), title: s.title, lines: JSON.stringify(s.lines), status: s.status };
+    let r = this.rows.get(s);
+    if (!r || r.exercise !== id) this.rows.set(s, (r = { exercise: id, at: Date.now(), title: s.title, lines: JSON.stringify(s.lines), status: s.status }));
+    return r;
   }
-  private async write<T>(job: () => Promise<T>): Promise<T | undefined> {
+  /** Runs one write after those already asked for; null if it failed (the error is then shown). */
+  private write<T>(job: () => Promise<T>): Promise<{ value: T } | null> {
     this.pending++;
     this.emit();
-    try {
-      return await job();
-    } catch (e) {
-      this.error = `Could not save: ${e instanceof Error ? e.message : String(e)}`;
-      return undefined;
-    } finally {
-      this.pending--;
-      this.emit();
-    }
+    const run = this.tail.then(async () => {
+      try {
+        const value = await job();
+        if (this.stuck.size === 0 && !this.eventsStuck) this.error = null;
+        return { value };
+      } catch (e) {
+        this.error = `Could not save: ${text(e)}`;
+        return null;
+      } finally {
+        this.pending--;
+        this.emit();
+      }
+    });
+    this.tail = run;
+    return run;
+  }
+  private retryLater() {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = setTimeout(() => {
+      if (this.eventsStuck) void this.sendEvents();
+      // with autosave off, writing the text is up to the user
+      if (this.autosave) for (const id of [...this.stuck]) void this.flush(id);
+    }, RETRY_MS);
+  }
+  /** True if something on screen is not in the library file. */
+  hasUnsaved(): boolean {
+    return this.working.size > 0 || this.outbox.length > 0;
   }
   clearError() {
     this.error = null;
     this.emit();
   }
 
-  /** Loads the library; the first time, it imports the solution M1 kept before the library existed. */
-  load(trashDays: number): Promise<void> {
+  /**
+   * Loads the library; the first time, it imports the solution M1 kept before the library existed.
+   * `trashDays`: how long the Trash keeps things, or null if that is not known (nothing is deleted then).
+   */
+  load(trashDays: number | null): Promise<void> {
     this.loading ??= this.doLoad(trashDays);
     return this.loading;
   }
-  private async doLoad(trashDays: number) {
+  private async doLoad(trashDays: number | null) {
+    this.openError = null;
+    let l;
     try {
-      const l = await backend.load();
-      this.events = l.events;
-      this.saved = new Map(l.drafts.map((d) => [d.exercise, d]));
-      this.versions = l.versions;
-      this.bytes = l.bytes;
-      for (const ex of fold(this.events, l.drafts).exercises.values())
-        this.lastVersion.set(ex.id, { title: ex.title, lines: ex.lines, status: encodeStatus(ex.status, ex.partMarks) });
-      this.emit();
-      if (!fold(this.events).created) {
-        const old = legacyDraft(localStorage.getItem(OLD_DRAFT_KEY));
-        if (old) {
-          const id = uid();
-          await this.act([event(id, { kind: 'exercise.create', title: '', folder: null })]);
-          await this.putDraft(id, { ...old, status: '' });
-        }
-        await this.act([event('library', { kind: 'library.created', imported: old !== null })]);
-      }
-      await this.purgeExpired(trashDays);
+      l = await this.backend.load();
     } catch (e) {
-      this.error = `Could not open the library: ${e instanceof Error ? e.message : String(e)}`;
+      // nothing is written to a library that was not read; load() can be called again
+      this.openError = text(e);
+      this.loading = null;
+      this.emit();
+      return;
     }
+    this.opened = true;
+    this.events = l.events;
+    this.saved = new Map(l.drafts.map((d) => [d.exercise, d]));
+    this.versions = l.versions;
+    this.bytes = l.bytes;
+    this.emit();
+    for (const ex of this.state.lib.exercises.values())
+      this.lastVersion.set(ex.id, { title: ex.title, lines: ex.lines, status: encodeStatus(ex.status, ex.partMarks) });
+    if (!this.state.lib.created) {
+      const old = legacyDraft(localStorage.getItem(OLD_DRAFT_KEY));
+      if (old) {
+        const id = uid();
+        await this.act([event(id, { kind: 'exercise.create', title: '', folder: null })]);
+        await this.putDraft(id, { ...old, status: '' });
+      }
+      await this.act([event('library', { kind: 'library.created', imported: old !== null })]);
+    }
+    if (trashDays !== null) await this.purgeExpired(trashDays);
     this.ready = true;
     this.emit();
   }
@@ -161,24 +227,58 @@ class LibraryStore {
     if (old.length) await this.purge(old);
   }
 
-  /** Applies events now and stores them in order. */
-  async act(evs: NewEvent[]) {
+  /** Applies events now and stores them in order. False if they could not be stored yet. */
+  async act(evs: NewEvent[]): Promise<boolean> {
+    if (!this.opened) return false;
     const at = Date.now();
     const local = evs.map((e, i) => ({ id: -(this.events.length + i + 1), at, ...e }));
     this.events = [...this.events, ...local];
-    this.emit();
-    await this.write(async () => {
-      for (const e of evs) await backend.append(at, e);
+    this.outbox.push(...evs.map((e) => ({ at, e })));
+    return this.sendEvents();
+  }
+  private async sendEvents(): Promise<boolean> {
+    const sent = await this.write(async () => {
+      try {
+        for (let first = this.outbox[0]; first; first = this.outbox[0]) {
+          await this.backend.append(first.at, first.e);
+          this.outbox = this.outbox.filter((x) => x !== first);
+        }
+        this.eventsStuck = false;
+      } catch (e) {
+        this.eventsStuck = true;
+        this.retryLater();
+        throw e;
+      }
     });
+    return sent !== null;
   }
   private do(subject: string, e: EventData) {
     return this.act([event(subject, e)]);
   }
 
-  private async putDraft(id: string, s: Snapshot) {
+  /** Stores a text. If that fails, the text counts as unsaved again and false is returned. */
+  private async putDraft(id: string, s: Snapshot): Promise<boolean> {
+    if (!this.opened) return false;
     const r = this.row(id, s);
+    const before = this.saved.get(id);
     this.saved.set(id, r);
-    await this.write(() => backend.putDraft(r));
+    const put = await this.write(async () => {
+      try {
+        await this.backend.putDraft(r);
+        this.stuck.delete(id);
+      } catch (e) {
+        // (a newer text of the same exercise is on its way when this row is no longer the last)
+        if (this.saved.get(id) === r) {
+          if (before) this.saved.set(id, before);
+          else this.saved.delete(id);
+          if (!this.working.has(id)) this.working.set(id, s);
+          this.stuck.add(id);
+          this.retryLater();
+        }
+        throw e;
+      }
+    });
+    return put !== null;
   }
 
   /** The current text of an exercise, saved or not. */
@@ -202,8 +302,11 @@ class LibraryStore {
   async checked(id: string, status: string) {
     const prev = this.snapshot(id);
     if (!prev) return;
-    this.working.set(id, { ...prev, status });
-    this.emit();
+    // the same mark as before: there is nothing to write
+    if (prev.status !== status) {
+      this.working.set(id, { ...prev, status });
+      this.emit();
+    }
     if (this.autosave) {
       await this.flush(id);
       await this.keepVersion(id, 'check');
@@ -231,18 +334,24 @@ class LibraryStore {
     );
   }
 
-  /** Writes unsaved changes of one exercise (or all). */
-  async flush(id?: string) {
+  /** Writes unsaved changes of one exercise (or all). False if something could not be written. */
+  async flush(id?: string): Promise<boolean> {
     const ids = id ? [id] : [...this.working.keys()];
+    let ok = true;
     for (const x of ids) {
       clearTimeout(this.autosaveTimers.get(x));
       this.autosaveTimers.delete(x);
       const w = this.working.get(x);
       if (!w) continue;
       this.working.delete(x);
-      await this.putDraft(x, w);
+      if (!(await this.putDraft(x, w))) ok = false;
     }
-    this.emit();
+    if (!id) {
+      if (this.outbox.length && !(await this.sendEvents())) ok = false;
+      // also what was on its way before this was asked for (closing the app waits for all of it)
+      await this.tail;
+    }
+    return ok;
   }
 
   /** Throws away unsaved changes (autosave off, "Don't save"). */
@@ -250,6 +359,7 @@ class LibraryStore {
     clearTimeout(this.autosaveTimers.get(id));
     this.autosaveTimers.delete(id);
     this.working.delete(id);
+    this.stuck.delete(id);
     this.emit();
   }
 
@@ -269,12 +379,22 @@ class LibraryStore {
     await this.addVersion(id, reason, d, snap, at);
   }
 
-  private async addVersion(id: string, reason: Version['reason'], d: DraftRow, snap: Snapshot, at: number) {
+  /** False if it could not be written. */
+  private async addVersion(id: string, reason: Version['reason'], d: DraftRow, snap: Snapshot, at: number): Promise<boolean> {
+    const last = this.lastVersion.get(id);
     this.lastVersion.set(id, snap);
     this.lastVersionAt.set(id, at);
-    this.versions++;
-    this.bytes += d.lines.length + d.title.length;
-    await this.write(() => backend.addVersion({ exercise: id, at, reason, title: d.title, lines: d.lines, status: d.status }));
+    const added = await this.write(async () => {
+      await this.backend.addVersion({ exercise: id, at, reason, title: d.title, lines: d.lines, status: d.status });
+      this.versions++;
+      this.bytes += d.lines.length + d.title.length;
+    });
+    // not kept: the next moment tries again
+    if (!added && this.lastVersion.get(id) === snap) {
+      if (last) this.lastVersion.set(id, last);
+      else this.lastVersion.delete(id);
+    }
+    return added !== null;
   }
 
   /**
@@ -284,18 +404,19 @@ class LibraryStore {
   async restoreVersion(id: string, v: { title: string; lines: string[]; status: string }) {
     clearTimeout(this.pauseTimers.get(id));
     this.pauseTimers.delete(id);
-    await this.flush(id);
+    if (!(await this.flush(id))) return;
     // The text now is kept unless it is the newest version already. (The library's memory of
     // the last version starts from the saved text at start, so keepVersion would skip it.)
     const d = this.saved.get(id);
     if (d) {
-      const last = (await backend.versions(id).catch(() => [])).at(-1);
-      if (!last || last.lines !== d.lines || last.title !== d.title)
-        await this.addVersion(id, 'save', d, { title: d.title, lines: JSON.parse(d.lines) as string[], status: d.status }, Date.now());
+      const last = (await this.backend.versions(id).catch(() => [])).at(-1);
+      const kept =
+        (last && last.lines === d.lines && last.title === d.title) ||
+        (await this.addVersion(id, 'save', d, { title: d.title, lines: JSON.parse(d.lines) as string[], status: d.status }, Date.now()));
+      if (!kept) return;
     }
     await this.putDraft(id, { title: v.title, lines: v.lines, status: v.status });
     await this.keepVersion(id, 'restore');
-    this.emit();
   }
 
   /** Before leaving an exercise: save it (autosave) and keep a version. */
@@ -360,7 +481,7 @@ class LibraryStore {
       return ex && s ? { ex, s } : null;
     });
     if (!target || !rest.length || items.some((x) => x === null)) return;
-    for (const id of ids) await this.flush(id);
+    for (const id of ids) if (!(await this.flush(id))) return;
     const parts = items.map((x) => {
       const { ex, s } = x!;
       return { lines: s.lines, status: ex.status, partMarks: ex.partMarks };
@@ -369,7 +490,8 @@ class LibraryStore {
     const worst = (['error', 'warning', 'unknown', 'ok'] as const).find((m) => marks.includes(m)) ?? '';
     const title = this.snapshot(target)!.title;
     this.working.delete(target);
-    await this.putDraft(target, { title, lines, status: encodeStatus(worst, marks) });
+    // (the others go to the Trash only when their lines are safely in the first one)
+    if (!(await this.putDraft(target, { title, lines, status: encodeStatus(worst, marks) }))) return;
     await this.keepVersion(target, 'save');
     await this.act(rest.map((id) => event(id, { kind: 'trash' })));
   }
@@ -396,44 +518,51 @@ class LibraryStore {
   /**
    * Settings, "Clear history": deletes every version except the newest of each exercise, for
    * good. The text as it is now is kept as a version first where it is not the newest already,
-   * so what is kept is the current text.
+   * so what is kept is the current text. null if something could not be saved: then nothing is deleted.
    */
-  async clearHistory(): Promise<number> {
-    await this.flush();
+  async clearHistory(): Promise<number | null> {
+    if (!(await this.flush())) return null;
     const newest = new Map<string, StoredVersion>();
-    for (const v of await backend.versions()) newest.set(v.exercise, v);
+    try {
+      for (const v of await this.backend.versions()) newest.set(v.exercise, v);
+    } catch (e) {
+      this.error = `Could not read the history: ${text(e)}`;
+      this.emit();
+      return null;
+    }
     for (const [id, last] of newest) {
       const d = this.saved.get(id);
-      if (d && (last.lines !== d.lines || last.title !== d.title))
-        await this.addVersion(id, 'save', d, { title: d.title, lines: JSON.parse(d.lines) as string[], status: d.status }, Date.now());
+      if (!d || (last.lines === d.lines && last.title === d.title)) continue;
+      const kept = await this.addVersion(id, 'save', d, { title: d.title, lines: JSON.parse(d.lines) as string[], status: d.status }, Date.now());
+      if (!kept) return null;
     }
-    const n = (await this.write(() => backend.clearHistory())) ?? 0;
-    const l = await backend.load().catch(() => null);
-    if (l) {
-      this.versions = l.versions;
-      this.bytes = l.bytes;
-    }
+    const cleared = await this.write(() => this.backend.clearHistory());
+    await this.count();
+    return cleared ? cleared.value : null;
+  }
+
+  /** Reads how much history there is again. */
+  private async count() {
+    const l = await this.backend.load().catch(() => null);
+    if (!l) return;
+    this.versions = l.versions;
+    this.bytes = l.bytes;
     this.emit();
-    return n;
   }
 
   /** Deletes for good (only called for Trash items). */
   async purge(subjects: string[]) {
     const s = new Set(subjects);
     this.events = this.events.filter((e) => !s.has(e.subject));
+    this.outbox = this.outbox.filter((x) => !s.has(x.e.subject));
     for (const id of subjects) {
       this.saved.delete(id);
       this.working.delete(id);
       this.lastVersion.delete(id);
+      this.stuck.delete(id);
     }
-    this.emit();
-    await this.write(() => backend.purge(subjects));
-    const l = await backend.load().catch(() => null);
-    if (l) {
-      this.versions = l.versions;
-      this.bytes = l.bytes;
-      this.emit();
-    }
+    await this.write(() => this.backend.purge(subjects));
+    await this.count();
   }
 
   deleteForever(id: string) {

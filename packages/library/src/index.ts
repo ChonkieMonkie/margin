@@ -127,11 +127,40 @@ export function parseLines(json: string): string[] {
   }
 }
 
+/** Builds the library from its events and drafts. */
+export function fold(events: readonly LibEvent[], drafts: readonly DraftRow[] = []): Library {
+  return withDrafts(foldEvents(events), drafts);
+}
+
+const read = new WeakMap<DraftRow, { from: Exercise; made: Exercise }>();
 /**
- * Builds the library from its events and drafts. Unknown kinds and broken data are skipped, so
+ * The library with the exercises' texts put in; a later draft of the same exercise wins. The
+ * library given is not changed, and a draft that was put in before is not read again: typing
+ * changes one draft among all of them.
+ */
+export function withDrafts(lib: Library, drafts: readonly DraftRow[]): Library {
+  const exercises = new Map(lib.exercises);
+  for (const d of drafts) {
+    const from = exercises.get(d.exercise);
+    if (!from) continue;
+    const before = read.get(d);
+    if (before?.from === from) {
+      exercises.set(d.exercise, before.made);
+      continue;
+    }
+    const st = parseStatus(d.status);
+    const made: Exercise = { ...from, title: d.title, lines: parseLines(d.lines), status: st.mark, partMarks: st.parts, updatedAt: Math.max(from.updatedAt, d.at) };
+    read.set(d, { from, made });
+    exercises.set(d.exercise, made);
+  }
+  return { ...lib, exercises };
+}
+
+/**
+ * The folders and exercises, still without texts. Unknown kinds and broken data are skipped, so
  * data written by a newer version still loads.
  */
-export function fold(events: readonly LibEvent[], drafts: readonly DraftRow[] = []): Library {
+export function foldEvents(events: readonly LibEvent[]): Library {
   const lib: Library = { folders: new Map(), exercises: new Map(), created: false, mistakesSince: null };
   for (const e of events) {
     const d = parse(e.data);
@@ -188,16 +217,6 @@ export function fold(events: readonly LibEvent[], drafts: readonly DraftRow[] = 
         if (ex) ex.trashedAt = null;
         break;
     }
-  }
-  for (const dr of drafts) {
-    const ex = lib.exercises.get(dr.exercise);
-    if (!ex) continue;
-    ex.title = dr.title;
-    ex.lines = parseLines(dr.lines);
-    const st = parseStatus(dr.status);
-    ex.status = st.mark;
-    ex.partMarks = st.parts;
-    ex.updatedAt = Math.max(ex.updatedAt, dr.at);
   }
   // A parent that no longer exists (deleted for good) means the top level, or Unsorted.
   for (const f of lib.folders.values()) if (f.parent !== null && !lib.folders.has(f.parent)) f.parent = null;
@@ -431,7 +450,6 @@ export function versionDue(reason: string, last: Snapshot | undefined, lastAt: n
 /** After this long without typing, a version is kept. */
 export const PAUSE_MS = 3 * 60 * 1000;
 
-/** A solution with no title and no text. */
 /**
  * The lines to open an exercise with: empty lines left behind (for example when you switched
  * exercise while on one) are dropped, except the last line, where you write the next step.
@@ -441,6 +459,7 @@ export function openLines(lines: string[]): string[] {
   return kept.length ? kept : [''];
 }
 
+/** A solution with no title and no text. */
 export const isBlank = (s: Pick<Snapshot, 'title' | 'lines'>) => s.title.trim() === '' && s.lines.every((l) => l.trim() === '');
 
 /** The solution the app kept in local storage before the library existed, if it has anything in it. */

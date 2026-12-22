@@ -23,12 +23,15 @@ mod library;
 
 use library::{Draft, Event, Legacy, Library, Loaded, StoredVersion, Version};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, PoisonError};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
 
+/// The library, opened by the first command that needs it: if that fails, the page can say so
+/// and try again. Commands run off the main thread, so a slow disk never freezes the window; the
+/// page sends one write at a time, which keeps them in order.
 struct Store {
-    lib: Mutex<Library>,
+    lib: Arc<Mutex<Option<Library>>>,
     path: PathBuf,
 }
 
@@ -37,66 +40,70 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-#[tauri::command]
-fn library_load(store: State<Store>) -> Res<Loaded> {
-    store.lib.lock().map_err(err)?.load().map_err(err)
+async fn with_library<T: Send + 'static>(
+    store: State<'_, Store>,
+    f: impl FnOnce(&mut Library) -> rusqlite::Result<T> + Send + 'static,
+) -> Res<T> {
+    let (lib, path) = (store.lib.clone(), store.path.clone());
+    blocking(move || {
+        let mut guard = lib.lock().unwrap_or_else(PoisonError::into_inner);
+        let lib = match guard.as_mut() {
+            Some(open) => open,
+            None => {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir).map_err(err)?;
+                }
+                guard.insert(Library::open(&path).map_err(err)?)
+            }
+        };
+        f(lib).map_err(err)
+    })
+    .await
 }
 
 #[tauri::command]
-fn library_append(
-    store: State<Store>,
+async fn library_load(store: State<'_, Store>) -> Res<Loaded> {
+    with_library(store, |l| l.load()).await
+}
+
+#[tauri::command]
+async fn library_append(
+    store: State<'_, Store>,
     at: i64,
     kind: String,
     subject: String,
     data: String,
 ) -> Res<Event> {
-    store
-        .lib
-        .lock()
-        .map_err(err)?
-        .append(at, &kind, &subject, &data)
-        .map_err(err)
+    with_library(store, move |l| l.append(at, &kind, &subject, &data)).await
 }
 
 #[tauri::command]
-fn library_put_draft(store: State<Store>, draft: Draft) -> Res<()> {
-    store
-        .lib
-        .lock()
-        .map_err(err)?
-        .put_draft(&draft)
-        .map_err(err)
+async fn library_put_draft(store: State<'_, Store>, draft: Draft) -> Res<()> {
+    with_library(store, move |l| l.put_draft(&draft)).await
 }
 
 #[tauri::command]
-fn library_add_version(store: State<Store>, version: Version) -> Res<()> {
-    store
-        .lib
-        .lock()
-        .map_err(err)?
-        .add_version(&version)
-        .map_err(err)
+async fn library_add_version(store: State<'_, Store>, version: Version) -> Res<()> {
+    with_library(store, move |l| l.add_version(&version)).await
 }
 
 #[tauri::command]
-fn library_versions(store: State<Store>, exercise: Option<String>) -> Res<Vec<StoredVersion>> {
-    store
-        .lib
-        .lock()
-        .map_err(err)?
-        .versions(exercise.as_deref())
-        .map_err(err)
+async fn library_versions(
+    store: State<'_, Store>,
+    exercise: Option<String>,
+) -> Res<Vec<StoredVersion>> {
+    with_library(store, move |l| l.versions(exercise.as_deref())).await
 }
 
 #[tauri::command]
-fn library_purge(store: State<Store>, subjects: Vec<String>) -> Res<()> {
-    store.lib.lock().map_err(err)?.purge(&subjects).map_err(err)
+async fn library_purge(store: State<'_, Store>, subjects: Vec<String>) -> Res<()> {
+    with_library(store, move |l| l.purge(&subjects)).await
 }
 
 /// Settings, "Clear history": deletes every version except the newest of each exercise.
 #[tauri::command]
-fn library_clear_history(store: State<Store>) -> Res<usize> {
-    store.lib.lock().map_err(err)?.clear_history().map_err(err)
+async fn library_clear_history(store: State<'_, Store>) -> Res<usize> {
+    with_library(store, |l| l.clear_history()).await
 }
 
 /// Shows the library file in Finder (or the file manager).
@@ -119,11 +126,11 @@ fn library_reveal(store: State<Store>) -> Res<()> {
     r.map(|_| ()).map_err(err)
 }
 
-/// A request to a local AI server (localhost only), off the main thread.
 fn data_dir(app: &AppHandle) -> Res<PathBuf> {
     app.path().app_data_dir().map_err(err)
 }
 
+/// Runs something slow (the disk, the keychain, a request) off the main thread.
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Res<T> + Send + 'static) -> Res<T> {
     tauri::async_runtime::spawn_blocking(f).await.map_err(err)?
 }
@@ -181,8 +188,9 @@ async fn ai_ask(app: AppHandle, ask: ai::Ask, on_text: Channel<String>) -> Res<S
 }
 
 #[tauri::command]
-fn builtin_status(app: AppHandle) -> Res<builtin::Status> {
-    Ok(builtin::status(&data_dir(&app)?))
+async fn builtin_status(app: AppHandle) -> Res<builtin::Status> {
+    let data = data_dir(&app)?;
+    blocking(move || Ok(builtin::status(&data))).await
 }
 
 #[tauri::command]
@@ -279,18 +287,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            std::fs::create_dir_all(&dir)?;
             // Debug builds use their own file, so testing never touches the real library.
             let name = if cfg!(debug_assertions) {
                 "library-debug.sqlite3"
             } else {
                 "library.sqlite3"
             };
-            let path = dir.join(name);
-            let lib = Library::open(&path)?;
             app.manage(Store {
-                lib: Mutex::new(lib),
-                path,
+                lib: Arc::new(Mutex::new(None)),
+                path: dir.join(name),
             });
             Ok(())
         })

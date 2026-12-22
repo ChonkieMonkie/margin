@@ -19,6 +19,7 @@
 // exercise, append-only versions.
 
 import type { DraftRow, LibEvent, NewEvent } from '@margin/library';
+import { inApp } from '../inApp';
 
 export interface Version {
   exercise: string;
@@ -55,8 +56,6 @@ export interface Backend {
   clearHistory(): Promise<number>;
   reveal(): Promise<void>;
 }
-
-export const inApp = () => '__TAURI_INTERNALS__' in window;
 
 async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core');

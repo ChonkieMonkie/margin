@@ -265,6 +265,10 @@ function readLimits(s: string, i: number): { lower: string; upper: string; end: 
 }
 
 let placeholderCount = 0;
+/** At the start of a check: the same lines get the same names, so results kept by text (engine.ts) are found again. */
+export const restartPlaceholders = (): void => {
+  placeholderCount = 0;
+};
 
 function bracket(placeholder: string, inner: string, lower: string, upper: string): BracketEval {
   let Fwritten: Expr | null;
@@ -365,7 +369,8 @@ function integralInfo(e: Expr): IntegralInfo | undefined {
   return { integrand: body, variable, lower, upper };
 }
 
-function makeSegment(text: string): Segment {
+/** `plainC`: a "C" at the end is a letter like the others, not a constant of integration. */
+function makeSegment(text: string, plainC = false): Segment {
   let t = text.trim();
   // "\int \frac{dx}{f}\,dx": the integral template already ends in dx
   let doubleDx: string | undefined;
@@ -374,7 +379,7 @@ function makeSegment(text: string): Segment {
     doubleDx = twice[2];
     t = `${twice[1]}\\frac{1}${twice[3]}\\,d${twice[4]}`;
   }
-  const hadC = /\+\s*C\s*$/.test(t);
+  const hadC = !plainC && /\+\s*C\s*$/.test(t);
   if (hadC) t = t.replace(/\+\s*C\s*$/, '').trim();
   const ex = extractBrackets(t);
   if (!ex) {
@@ -556,7 +561,7 @@ export function splitConditions(s: string): { main: string; conditions: { expr: 
   return { main, conditions };
 }
 
-export function parseLine(raw: string, previousEndedWithEquals: boolean): ParsedLine {
+export function parseLine(raw: string, previousEndedWithEquals: boolean, plainC = false): ParsedLine {
   // "\equiv": the same as "=", but the line is always a claim that holds for every value (see check.ts)
   let s = pmAsSign(convertUnits(clean(raw)))
     .replace(RELATIONS, '')
@@ -615,7 +620,7 @@ export function parseLine(raw: string, previousEndedWithEquals: boolean): Parsed
       approxNext = approxHere;
       continue;
     }
-    const seg = makeSegment(p);
+    const seg = makeSegment(p, plainC);
     if (approxHere) seg.approx = true;
     segments.push(seg);
   }

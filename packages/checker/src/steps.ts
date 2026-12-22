@@ -18,6 +18,7 @@
 // removing a bracket …), read from the two lines as written. Used to label the help and to pick
 // the hint for that step. Recognising a step never decides whether it is right.
 
+import { findCall } from './mathjson';
 import { allVars, ce, identical, opsOf, tex, type Expr, type SubstitutionMap } from './engine';
 import type { Segment } from './parse';
 import { termSpans } from './stepfix';
@@ -104,19 +105,8 @@ export function recogniseStep(A: Segment, B: Segment, subs: SubstitutionMap): St
   }
   if (A.integral && !/\\int/.test(b)) return { kind: 'antiderivative', label: 'Finding an antiderivative' };
   if (A.brackets.length && !B.brackets.length) return { kind: 'limits', label: 'Putting in the limits' };
-  const dm = JSON.stringify(A.expr.json).match(/\["D",(.*),"[a-z]"\]/);
-  if (dm || /\\frac\{d\}\{d|'/.test(a)) {
-    const arg = A.expr.json as unknown;
-    const find = (j: unknown): unknown[] | null => {
-      if (!Array.isArray(j)) return null;
-      if (j[0] === 'D') return j;
-      for (const k of j.slice(1)) {
-        const r = find(k);
-        if (r) return r;
-      }
-      return null;
-    };
-    const d = find(arg);
+  const d = findCall(A.expr.json, (c) => c[0] === 'D' && c.length > 1);
+  if (d || /\\frac\{d\}\{d|'/.test(a)) {
     const inner = Array.isArray(d?.[1]) ? (d[1] as unknown[]) : null;
     const op = inner?.[0];
     if (op === 'Multiply') return { kind: 'product-rule', label: 'Differentiating: product rule' };

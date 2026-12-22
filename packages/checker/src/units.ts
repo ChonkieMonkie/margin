@@ -20,6 +20,7 @@
 // quantity in the wrong unit compares as different. Only text that reads entirely as units is
 // rewritten; anything else (\mathrm{d}x, A^{\mathrm{T}}) is left alone.
 
+import { mentions } from './mathjson';
 import type { Expr } from './engine';
 
 /** The SI base units, as the symbols the checker uses for them. */
@@ -138,7 +139,7 @@ export function convertUnits(latex: string): string {
 
 /** Does the expression contain units? */
 export function hasUnits(e: Expr): boolean {
-  return /"unit(?:m|kg|s|A|K|mol)"/.test(JSON.stringify(e.json));
+  return UNIT_SYMBOLS.some((u) => mentions(e.json, u));
 }
 
 /** The base-unit symbols in messages: "unitm" as "\mathrm{m}". */

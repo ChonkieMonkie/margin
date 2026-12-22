@@ -175,3 +175,70 @@ describe('the square root of a negative expression', () => {
     expect(check(['\\int_2^3\\sqrt{x^2-4}dx', '=\\int_2^3\\sqrt{(x-2)(x+2)}dx']).map((r) => r.status)).toEqual(['ok', 'ok']);
   });
 });
+
+describe('a bracket with a sign or a factor in front', () => {
+  const I = '-\\int_{1}^3\\frac{1}{3x}-\\frac{x}{3x^2+1}dx';
+  it('checks −[F] after −∫f as the antiderivative, and keeps the minus in the correct step', () => {
+    const r = check([I, '=-[\\frac{1}{3}\\ln 3x-\\ln(3x^2+1)]_{1}^3'])[1];
+    expect(r.status).toBe('error');
+    expect(r.issues[0].message).toMatch(/^Wrong antiderivative: the term \$-\\ln\(3x\^2\+1\)\$ should be \$-\\frac\{1\}\{6\}\\ln/);
+    expect(r.issues[0].correct).toMatch(/^-\\left\[/);
+  });
+  it('names a term that is 0 once worked out as it was written', () => {
+    const r = check([I, '=-[\\frac{1}{3}\\ln 3x-(\\ln(3x^2+1)-\\ln(3x^2+1))]_{1}^3'])[1];
+    expect(r.issues[0].message).toContain('the term $-(\\ln(3x^2+1)-\\ln(3x^2+1))$ should be');
+  });
+  it('works with a factor in front and accepts the right antiderivative', () => {
+    expect(check(['\\frac{1}{2}\\int_0^1 x^2dx', '=\\frac{1}{2}[x^2]_0^1'])[1].issues[0].message).toMatch(/^Wrong antiderivative: the term \$x\^2\$ should be \$\\frac\{x\^3\}\{3\}\$/);
+    expect(check([I, '=-[\\frac{1}{3}\\ln 3x-\\frac{1}{6}\\ln(3x^2+1)]_{1}^3'])[1].status).toBe('ok');
+  });
+});
+
+describe('an improper integral written as a limit', () => {
+  const f = '\\frac{3\\sin x}{4-3\\cos x}';
+  const I = `\\int_0^\\infty${f}dx`;
+  const L = (lo: string, g: string) => `=\\lim_{b \\to \\infty}\\int_{${lo}}^{b}${g}dx`;
+  it('accepts the definition, also when the limit does not exist', () => {
+    const r = check([I, L('0', f)]);
+    expect(r.map((x) => x.status)).toEqual(['ok', 'ok']);
+    expect(r[1].notes.map((n) => n.message)).toContain('The improper integral written as a limit.');
+    expect(check([`-${I}`, `=-\\lim_{b\\to\\infty}\\int_0^b${f}dx`])[1].status).toBe('ok');
+    expect(check(['\\int_0^1\\frac{1}{\\sqrt x}dx', '=\\lim_{\\varepsilon\\to0^+}\\int_\\varepsilon^1\\frac{1}{\\sqrt x}dx'])[1].status).toBe('ok');
+  });
+  it('names a changed bound or integrand, quickly', () => {
+    const t = Date.now();
+    expect(check([I, L('1', f)])[1].issues[0].message).toBe('The lower limit changed: it should still be $0$, not $1$.');
+    expect(check([I, L('0', '\\frac{3\\cos x}{4-3\\cos x}')])[1].issues[0].message).toMatch(/^The rest is right, but the integrand changed/);
+    expect(Date.now() - t).toBeLessThan(5000);
+  });
+  it('checks work under the same limit, and a wrong antiderivative there', () => {
+    expect(check([I, L('0', f), '=\\lim_{b\\to\\infty}[\\ln(4-3\\cos x)]_0^b'])[2].status).toBe('ok');
+    const r = check([I, L('0', f), '=\\lim_{b\\to\\infty}[-\\ln(4-3\\cos x)]_0^b'])[2];
+    expect(r.issues[0].message).toMatch(/^Wrong antiderivative: the term \$-\\ln\(4-3\\cos\(x\)\)\$/);
+  });
+  it('compares under the limit where the limit is decided, not only near 0', () => {
+    expect(check(['\\lim_{x\\to\\infty}\\frac{|x-20|}{x}', '=\\lim_{x\\to\\infty}\\frac{20-x}{x}'])[1].status).toBe('error');
+  });
+  it('does not work two minutes on a limit of an integral with no closed form', () => {
+    const t = Date.now();
+    const r = check([`\\lim_{b\\to\\infty}\\int_0^b${f}dx`, '=\\lim_{b\\to\\infty}\\int_0^b\\frac{3\\cos x}{4-3\\cos x}dx'])[1];
+    expect(r.status).toBe('unknown');
+    expect(Date.now() - t).toBeLessThan(5000);
+  });
+});
+
+describe('a value for a limit that does not exist', () => {
+  it('says so for ln(4 − 3 cos b) and other periodic expressions', () => {
+    const r = check(['\\int_0^\\infty\\frac{3\\sin x}{4-3\\cos x}dx', '=\\lim_{b\\to\\infty}\\int_0^b\\frac{3\\sin x}{4-3\\cos x}dx', '=\\lim_{b\\to\\infty}\\ln(4-3\\cos b)', '=0']);
+    expect(r.map((x) => x.status)).toEqual(['ok', 'ok', 'ok', 'error']);
+    expect(r[3].issues[0].message).toBe('This limit does not exist: as $b \\to \\infty$, $\\ln(4-3\\cos(b))$ keeps moving between $0$ and $\\ln 7$, however large $b$ gets, so it has no value to equal.');
+    expect(check(['\\lim_{x\\to-\\infty}\\cos x', '=1'])[1].issues[0].diagnosis).toMatchObject({ kind: 'limit-does-not-exist', low: '-1', high: '1' });
+  });
+  it('never for a limit that exists, however slowly it settles, nor for one going to infinity', () => {
+    expect(check(['\\lim_{x\\to\\infty}\\frac{\\sin x}{x}', '=0'])[1].status).toBe('ok');
+    expect(check(['\\lim_{x\\to\\infty}\\frac{\\sin x}{\\ln(\\ln x)}', '=0'])[1].status).toBe('ok');
+    expect(check(['\\lim_{x\\to\\infty}e^{-x}\\cos x', '=0'])[1].status).toBe('ok');
+    expect(check(['\\lim_{x\\to\\infty}\\arctan x', '=\\frac{\\pi}{2}'])[1].status).toBe('ok');
+    expect(check(['\\lim_{x\\to\\infty}(x+\\sin x)', '=0'])[1].issues[0]?.diagnosis?.kind).not.toBe('limit-does-not-exist');
+  });
+});

@@ -14,9 +14,9 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// Builds the updater manifest (latest.json) for a release once all four builds have uploaded
-// their files, and uploads it. The build jobs no longer write latest.json themselves: four jobs
-// editing one file at the same time lost entries (v0.6.0). Each update file's signature is read
+// Builds the updater manifest (latest.json) for a release once every system's build has
+// uploaded its files, and uploads it. The build jobs do not write latest.json themselves: several
+// jobs editing one file at the same time lost entries (v0.6.0). Each update file's signature is read
 // from its .sig asset, as Tauri's own action does. Stops with an error if any system is missing,
 // so a release is never published that some installed apps cannot update to.
 //
@@ -24,7 +24,9 @@
 //   node scripts/release-manifest.mjs v1.2.3 --dry-run  print it only
 
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const [tag, flag] = process.argv.slice(2);
 if (!/^v\d+\.\d+\.\d+$/.test(tag ?? '')) {
@@ -83,7 +85,14 @@ const text = JSON.stringify(manifest, null, 2) + '\n';
 if (flag === '--dry-run') {
   process.stdout.write(text);
 } else {
-  writeFileSync('latest.json', text);
-  gh('release', 'upload', tag, 'latest.json', '--clobber');
+  // (not in the repository: a copy left there could be committed)
+  const dir = mkdtempSync(join(tmpdir(), 'margin-manifest-'));
+  try {
+    const file = join(dir, 'latest.json');
+    writeFileSync(file, text);
+    gh('release', 'upload', tag, file, '--clobber');
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
   console.log(`latest.json for ${tag}: ${Object.keys(platforms).length} platforms.`);
 }
